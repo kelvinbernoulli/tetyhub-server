@@ -2,6 +2,7 @@ import queryModel from "#models/query.model.js";
 import Settings from "#models/settings.model.js";
 import settingsSchema from "#schemas/settings.schema.js";
 import { getBase64Extension, S3delete, S3upload } from "#services/s3bucket.js";
+import { ROLES } from "#utils/helpers.js";
 import ERROR_CODES from "#utils/error.codes.js";
 import { respondWithError, respondWithSuccess } from "#utils/response.js";
 
