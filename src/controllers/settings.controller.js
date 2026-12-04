@@ -16,11 +16,11 @@ export const upsertSettings = async (req, res) => {
             return respondWithError(res, 400, error.details[0].message, ERROR_CODES.VALIDATION_ERROR);
         }
 
-        const { site_name, logo } = body;
+        const { store_name, logo } = body;
 
         if (logo) {
             const existingSettings = await Settings.fetch(vendorId);
-            const filename = `images/logo/${site_name}.${getBase64Extension(logo)}`;
+            const filename = `images/logo/${store_name}.${getBase64Extension(logo)}`;
 
             await S3upload(req, res, filename, logo);
 
@@ -38,7 +38,7 @@ export const upsertSettings = async (req, res) => {
         return respondWithSuccess(res, 200, 'Settings updated successfully', result.rows[0]);
     } catch (error) {
         console.error(error);
-        return respondWithError(res, 500, error.message || error, ERROR_CODES.INTERNAL_SERVER_ERROR);
+        return respondWithError(res, 500, 'Internal Server Error', ERROR_CODES.INTERNAL_SERVER_ERROR);
     }
 }
 
@@ -46,12 +46,12 @@ export const fetchSettings = async (req, res) => {
     try {
         const { session } = req;
         const user = session?.user;
-        const vendorId = await getVendorId(user);
+        const vendorId = user.role === ROLES.VENDOR ? user.id : user.vendor_id;
         const result = await Settings.fetch(vendorId);
         return respondWithSuccess(res, 200, 'Settings fetched successfully', result.rows[0]);
     } catch (error) {
         console.error(error);
-        return respondWithError(res, 500, error.message || error, ERROR_CODES.INTERNAL_SERVER_ERROR);
+        return respondWithError(res, 500, 'Internal Server Error', ERROR_CODES.INTERNAL_SERVER_ERROR);
     }
 }
 
@@ -64,11 +64,11 @@ export const upsertGeneralSettings = async (req, res) => {
             return respondWithError(res, 400, error.details[0].message, ERROR_CODES.VALIDATION_ERROR);
         }
 
-        const { site_name, logo } = body;
+        const { store_name, logo } = body;
 
         if (logo) {
             const existingSettings = await queryModel.fetch_all('settings');
-            const filename = `images/logo/${site_name}.${getBase64Extension(logo)}`;
+            const filename = `images/logo/${store_name}.${getBase64Extension(logo)}`;
 
             await S3upload(req, res, filename, logo);
 
@@ -85,7 +85,7 @@ export const upsertGeneralSettings = async (req, res) => {
         return respondWithSuccess(res, 200, 'Settings updated successfully', result.rows[0]);
     } catch (error) {
         console.error(error);
-        return respondWithError(res, 500, error.message || error, ERROR_CODES.INTERNAL_SERVER_ERROR);
+        return respondWithError(res, 500, 'Internal Server Error', ERROR_CODES.INTERNAL_SERVER_ERROR);
     }
 }
 
@@ -95,7 +95,7 @@ export const fetchGeneralSettings = async (req, res) => {
         return respondWithSuccess(res, 200, 'Settings fetched successfully', result.rows[0]);
     } catch (error) {
         console.error(error);
-        return respondWithError(res, 500, error.message || error, ERROR_CODES.INTERNAL_SERVER_ERROR);
+        return respondWithError(res, 500, 'Internal Server Error', ERROR_CODES.INTERNAL_SERVER_ERROR);
     }
 }
 
