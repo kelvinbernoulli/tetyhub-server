@@ -846,7 +846,7 @@ model activity_logs {
 model vendor_settings {
   id                   Int       @id @default(autoincrement())
   vendor_id            Int       @unique
-  site_name            String?
+  store_name           String?
   phone_one            String?
   phone_two            String?
   email                String?

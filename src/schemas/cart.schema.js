@@ -47,7 +47,6 @@ export const checkoutSchema = Joi.object({
         .min(0)
         .max(99999999.99)
         .precision(2)
-        .strict()
         .required(),
     gateway: Joi.string().valid('paystack').required(),
     idempotency_key: Joi.string().guid({ version: 'uuidv4' }).required(),

@@ -234,7 +234,7 @@ router.delete(
     ServiceBookmarkController.removeServiceBookmark
 );
 
-router.get('/services', ServicesController.fetchPublicServices);
+router.get('/services', pagination, ServicesController.fetchPublicServices);
 router.get('/service/view/:id', ServicesController.viewPublicService);
 
 // Service bookings are independent of product orders.

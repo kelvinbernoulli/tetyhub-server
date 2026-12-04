@@ -292,7 +292,7 @@ export class Services {
         from = 'services s'
     ) {
         const limit = Math.min(
-            50,
+            20,
             Math.max(1, Math.trunc(Number(filters.limit) || 20))
         );
         const offset = Math.max(0, Math.trunc(Number(filters.offset) || 0));

@@ -7,7 +7,7 @@ export const pagination = (req, res, next) => {
     // Safety checks
     if (Number.isNaN(offset) || offset < 0) offset = 0;
     if (Number.isNaN(limit) || limit < 1) limit = 20;
-    if (limit > 100) limit = 100;
+    if (limit > 20) limit = 20;
 
     req.pagination = {
         offset,

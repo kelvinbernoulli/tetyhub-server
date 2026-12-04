@@ -26,6 +26,7 @@ export async function quote(client, userId, data = {}, lock = false) {
         'SELECT id FROM carts WHERE user_id = $1' + (lock ? ' FOR UPDATE' : ''),
         [userId]
     );
+
     if (!carts.length) throw new CheckoutError('Cart is empty', 400);
     const { rows: items } = await client.query(
         `SELECT ci.id AS cart_item_id, ci.id, ci.product_id, ci.variant_id, ci.quantity,
@@ -106,7 +107,7 @@ export async function quote(client, userId, data = {}, lock = false) {
     let shippingQuoteIds = Array.isArray(data.shipping_quote_ids)
         ? data.shipping_quote_ids
         : [];
-        console.log('Provided shipping quote IDs:', shippingQuoteIds);
+    console.log('Provided shipping quote IDs:', shippingQuoteIds);
     if (requiredPackageGroups.length && shippingQuoteIds.length === 0) {
         const { rows: defaultQuotes } = await client.query(
             `WITH latest_batches AS (
@@ -172,7 +173,7 @@ export async function quote(client, userId, data = {}, lock = false) {
             if (
                 destinationFingerprint &&
                 selectedQuote.quote_data?.destination_fingerprint !==
-                    destinationFingerprint
+                destinationFingerprint
             )
                 throw new CheckoutError(
                     'The delivery address changed; request ShipBubble rates again',
@@ -288,7 +289,7 @@ export async function quote(client, userId, data = {}, lock = false) {
         shipping_fee: majorUnits(shipping),
         shipping_quotes: selectedShippingQuotes,
         discount: majorUnits(discount),
-        total: majorUnits(total),
+        total: Number(majorUnits(total)),
         coupon,
         item_count: items.reduce((sum, item) => sum + item.quantity, 0),
     };
@@ -326,10 +327,10 @@ export async function processCheckout(user, data) {
         assertGatewayCurrency(data.gateway, preview.currency);
 
         if (data.expected_currency !== preview.currency || minorUnits(data.expected_total) !== minorUnits(preview.total))
-        throw new CheckoutError(
-            'Checkout total changed; refresh your checkout preview',
-            409
-        );
+            throw new CheckoutError(
+                'Checkout total changed; refresh your checkout preview',
+                409
+            );
         const vendorIds = [
             ...new Set(preview.items.map((item) => item.vendor_id)),
         ].sort((a, b) => a - b);
@@ -368,7 +369,7 @@ export async function processCheckout(user, data) {
                 data.coupon_code ?? null,
             ]
         );
-        
+
         const order = rows[0];
         if (preview.shipping_quotes.length) {
             const consumedQuotes = await client.query(
@@ -508,7 +509,7 @@ export async function processCheckout(user, data) {
         await notifyOrder(client, order, order.status, { vendors: order.payment_status === 'paid' });
         return order;
     });
-    
+
     if (order.payment_status === 'paid') {
         return {
             order_id: order.id,
