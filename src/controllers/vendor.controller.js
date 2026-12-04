@@ -9,6 +9,7 @@ import ERROR_CODES from '#utils/error.codes.js';
 import { ROLES } from '#utils/helpers.js';
 import { respondWithError, respondWithSuccess } from '#utils/response.js';
 import { parseOrderDetailQuery, parseOrderListQuery } from '#utils/order-query.js';
+import VendorModel from '#models/vendor.model.js';
 
 export const getVendorOrders = async (req, res) => {
     try {
@@ -300,7 +301,7 @@ export const getDashboard = async (req, res) => {
         }
 
         const { period } = query;
-        const dashboard = await VendorDashboardModel.getDashboard(
+        const dashboard = await VendorModel.getDashboard(
             vendorId,
             period
         );
@@ -366,7 +367,7 @@ export const getRevenueChart = async (req, res) => {
             );
         }
 
-        const chart = await VendorDashboardModel.getRevenueChart(
+        const chart = await VendorModel.getRevenueChart(
             vendorId,
             period
         );
@@ -418,7 +419,7 @@ export const getLowStockProducts = async (req, res) => {
         }
 
         const { limit } = query;
-        const products = await VendorDashboardModel.getLowStockProducts(
+        const products = await VendorModel.getLowStockProducts(
             vendorId,
             parseInt(limit) || 10
         );
