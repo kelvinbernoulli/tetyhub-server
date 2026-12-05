@@ -158,53 +158,43 @@ class VendorModel {
     static async getOverviewStats(vendorId) {
         try {
             const { rows } = await pool.query(
-                `SELECT
-                    -- Orders
-                    COUNT(DISTINCT o.id)                                            AS total_orders,
-                    COUNT(DISTINCT CASE WHEN o.status = 'pending' 
-                        THEN o.id END)                                              AS pending_orders,
-                    COUNT(DISTINCT CASE WHEN o.status = 'processing' 
-                        THEN o.id END)                                              AS processing_orders,
-                    COUNT(DISTINCT CASE WHEN o.status = 'shipped' 
-                        THEN o.id END)                                              AS shipped_orders,
-                    COUNT(DISTINCT CASE WHEN o.status = 'delivered' 
-                        THEN o.id END)                                              AS delivered_orders,
-                    COUNT(DISTINCT CASE WHEN o.status = 'cancelled' 
-                        THEN o.id END)                                              AS cancelled_orders,
-
-                    -- Revenue
-                    COALESCE(SUM(CASE WHEN o.payment_status = 'paid' 
-                        THEN o.total END), 0)                                       AS total_revenue,
-                    COALESCE(SUM(CASE WHEN o.payment_status = 'paid'
-                        AND o.created_at >= date_trunc('month', NOW())
-                        THEN o.total END), 0)                                       AS monthly_revenue,
-                    COALESCE(SUM(CASE WHEN o.payment_status = 'paid'
-                        AND o.created_at >= date_trunc('week', NOW())
-                        THEN o.total END), 0)                                       AS weekly_revenue,
-                    COALESCE(SUM(CASE WHEN o.payment_status = 'paid'
-                        AND o.created_at >= CURRENT_DATE
-                        THEN o.total END), 0)                                       AS today_revenue,
-
-                    -- Customers
-                    COUNT(DISTINCT o.user_id)                                       AS total_customers,
-                    COUNT(DISTINCT CASE WHEN o.created_at >= date_trunc('month', NOW())
-                        THEN o.user_id END)                                         AS new_customers_this_month,
-
-                    -- Products
-                    COUNT(DISTINCT p.id)                                            AS total_products,
-                    COUNT(DISTINCT CASE WHEN p.status = 'active' 
-                        THEN p.id END)                                              AS active_products,
-                    COUNT(DISTINCT CASE WHEN p.track_inventory AND ${productStockSql} <= p.low_stock_threshold
-                        THEN p.id END)                                              AS low_stock_products,
-                    COUNT(DISTINCT CASE WHEN p.track_inventory AND ${productStockSql} = 0
-                        THEN p.id END)                                              AS out_of_stock_products,
-
-                    -- Refunds
-                    COALESCE(SUM(CASE WHEN o.payment_status = 'refunded'
-                        THEN o.total END), 0)                                       AS total_refunds
-                FROM orders o
-                LEFT JOIN products p ON p.vendor_id = $1 AND p.deleted_at IS NULL
-                WHERE o.vendor_id = $1`,
+                `WITH vendor_orders AS (
+                    SELECT o.id, o.status, o.payment_status, o.user_id, o.created_at,
+                        o.subtotal AS order_subtotal, SUM(oi.subtotal) AS vendor_subtotal
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    WHERE oi.vendor_id = $1
+                    GROUP BY o.id
+                )
+                SELECT
+                    COUNT(*) AS total_orders,
+                    COUNT(*) FILTER (WHERE status = 'pending') AS pending_orders,
+                    COUNT(*) FILTER (WHERE status = 'processing') AS processing_orders,
+                    COUNT(*) FILTER (WHERE status = 'shipped') AS shipped_orders,
+                    COUNT(*) FILTER (WHERE status = 'delivered') AS delivered_orders,
+                    COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled_orders,
+                    COALESCE(SUM(vendor_subtotal) FILTER (WHERE payment_status = 'paid'), 0) AS total_revenue,
+                    COALESCE(SUM(vendor_subtotal) FILTER (WHERE payment_status = 'paid'
+                        AND created_at >= date_trunc('month', NOW())), 0) AS monthly_revenue,
+                    COALESCE(SUM(vendor_subtotal) FILTER (WHERE payment_status = 'paid'
+                        AND created_at >= date_trunc('week', NOW())), 0) AS weekly_revenue,
+                    COALESCE(SUM(vendor_subtotal) FILTER (WHERE payment_status = 'paid'
+                        AND created_at >= CURRENT_DATE), 0) AS today_revenue,
+                    COUNT(DISTINCT user_id) AS total_customers,
+                    COUNT(DISTINCT user_id) FILTER (WHERE created_at >= date_trunc('month', NOW()))
+                        AS new_customers_this_month,
+                    (SELECT COUNT(*) FROM products p WHERE p.vendor_id = $1 AND p.deleted_at IS NULL)
+                        AS total_products,
+                    (SELECT COUNT(*) FROM products p WHERE p.vendor_id = $1 AND p.deleted_at IS NULL
+                        AND p.status = 'active') AS active_products,
+                    (SELECT COUNT(*) FROM products p WHERE p.vendor_id = $1 AND p.deleted_at IS NULL
+                        AND p.track_inventory AND ${productStockSql} <= p.low_stock_threshold)
+                        AS low_stock_products,
+                    (SELECT COUNT(*) FROM products p WHERE p.vendor_id = $1 AND p.deleted_at IS NULL
+                        AND p.track_inventory AND ${productStockSql} = 0) AS out_of_stock_products,
+                    COALESCE(SUM(vendor_subtotal) FILTER (WHERE payment_status = 'refunded'), 0)
+                        AS total_refunds
+                FROM vendor_orders`,
                 [vendorId]
             );
 
@@ -244,18 +234,26 @@ class VendorModel {
             const config = periodConfig[period] ?? periodConfig.monthly;
 
             const { rows } = await pool.query(
-                `SELECT
-                    to_char(date_trunc($1, o.created_at), $2)   AS period,
-                    COALESCE(SUM(o.total), 0)                    AS revenue,
-                    COALESCE(SUM(o.subtotal), 0)                 AS subtotal,
-                    COALESCE(SUM(o.shipping_fee), 0)             AS shipping_fees,
-                    COUNT(o.id)                                  AS order_count
-                FROM orders o
-                WHERE o.vendor_id = $3
-                AND o.payment_status = 'paid'
-                AND o.created_at >= NOW() - ($4 || ' ' || $1)::INTERVAL
-                GROUP BY date_trunc($1, o.created_at)
-                ORDER BY date_trunc($1, o.created_at) ASC`,
+                `WITH vendor_orders AS (
+                    SELECT o.id, o.created_at, o.payment_status, o.subtotal AS order_subtotal,
+                        o.shipping_fee, SUM(oi.subtotal) AS vendor_subtotal
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    WHERE oi.vendor_id = $3
+                    GROUP BY o.id
+                )
+                SELECT
+                    to_char(date_trunc($1, created_at), $2) AS period,
+                    COALESCE(SUM(vendor_subtotal), 0) AS revenue,
+                    COALESCE(SUM(vendor_subtotal), 0) AS subtotal,
+                    COALESCE(SUM(shipping_fee * vendor_subtotal / NULLIF(order_subtotal, 0)), 0)
+                        AS shipping_fees,
+                    COUNT(*) AS order_count
+                FROM vendor_orders
+                WHERE payment_status = 'paid'
+                AND created_at >= NOW() - ($4 || ' ' || $1)::INTERVAL
+                GROUP BY date_trunc($1, created_at)
+                ORDER BY date_trunc($1, created_at) ASC`,
                 [config.trunc, config.format, vendorId, config.limit]
             );
 
@@ -282,7 +280,7 @@ class VendorModel {
                 FROM order_items oi
                 JOIN orders o ON o.id = oi.order_id
                 JOIN products p ON p.id = oi.product_id
-                WHERE o.vendor_id = $1
+                WHERE oi.vendor_id = $1
                 AND o.payment_status = 'paid'
                 AND p.deleted_at IS NULL
                 GROUP BY p.id
@@ -337,7 +335,7 @@ class VendorModel {
                     o.id,
                     o.status,
                     o.payment_status,
-                    o.total,
+                    SUM(oi.subtotal) AS total,
                     o.created_at,
                     u.firstname,
                     u.lastname,
@@ -346,7 +344,7 @@ class VendorModel {
                 FROM orders o
                 JOIN users u ON u.id = o.user_id
                 JOIN order_items oi ON oi.order_id = o.id
-                WHERE o.vendor_id = $1
+                WHERE oi.vendor_id = $1
                 GROUP BY o.id, u.id
                 ORDER BY o.created_at DESC
                 LIMIT $2`,
@@ -370,10 +368,11 @@ class VendorModel {
                     u.lastname,
                     u.email,
                     COUNT(DISTINCT o.id)    AS total_orders,
-                    SUM(o.total)            AS total_spent
+                    SUM(oi.subtotal)        AS total_spent
                 FROM orders o
                 JOIN users u ON u.id = o.user_id
-                WHERE o.vendor_id = $1
+                JOIN order_items oi ON oi.order_id = o.id
+                WHERE oi.vendor_id = $1
                 AND o.payment_status = 'paid'
                 GROUP BY u.id
                 ORDER BY total_spent DESC
@@ -402,7 +401,7 @@ class VendorModel {
                 JOIN orders o ON o.id = oi.order_id
                 JOIN products p ON p.id = oi.product_id
                 JOIN categories c ON c.id = p.category_id
-                WHERE o.vendor_id = $1
+                WHERE oi.vendor_id = $1
                 AND o.payment_status = 'paid'
                 GROUP BY c.id
                 ORDER BY total_revenue DESC`,

@@ -21,6 +21,8 @@ import vendor from '#routes/vendor.routes.js';
 import web from '#routes/web.routes.js';
 import { paystackWebhook } from '#services/webhook.js';
 import { startPayoutWorker } from '#services/payout.worker.js';
+import { startShipbubbleLabelWorker } from '#services/shipbubble-label.worker.js';
+import { startShipbubbleTrackingWorker } from '#services/shipbubble-tracking.worker.js';
 import passport from 'passport';
 import sessionMiddleware from '#config/session.js';
 
@@ -150,6 +152,8 @@ app.use((err, req, res, next) => {
 
 // Startup
 const stopPayoutWorker = startPayoutWorker();
+const stopShipbubbleLabelWorker = startShipbubbleLabelWorker();
+const stopShipbubbleTrackingWorker = startShipbubbleTrackingWorker();
 
 const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT} — http://localhost:${PORT}/`);
@@ -157,6 +161,8 @@ const server = app.listen(PORT, () => {
 
 const shutdown = (signal) => {
     stopPayoutWorker();
+    stopShipbubbleLabelWorker();
+    stopShipbubbleTrackingWorker();
     console.log(`${signal} received: closing server`);
     server.close(() => process.exit(0));
 };
