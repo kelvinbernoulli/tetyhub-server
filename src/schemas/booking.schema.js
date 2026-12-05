@@ -7,7 +7,6 @@ export const bookingIdSchema = Joi.number()
     .required();
 const scheduled = Joi.string()
     .isoDate()
-    .strict()
     .pattern(/(?:Z|[+-]\d{2}:\d{2})$/)
     .required();
 export const createBookingSchema = Joi.object({
@@ -19,7 +18,6 @@ export const createBookingSchema = Joi.object({
         .valid('NGN')
         .required(),
     expected_total: Joi.number()
-        .strict()
         .positive()
         .max(99999999.99)
         .precision(2)

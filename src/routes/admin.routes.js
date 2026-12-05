@@ -11,6 +11,7 @@ import * as CategoriesController from '#controllers/categories.controller.js'
 import * as SubcategoriesController from '#controllers/subcategories.controller.js'
 import * as ChildcategoriesController from '#controllers/childcategories.controller.js'
 import * as PayoutController from '#controllers/payout.controller.js';
+import * as ShipbubbleLabelController from '#controllers/shipbubble-label.controller.js';
 import pagination from "#middlewares/pagination.middleware.js";
 import { Router } from "express";
 import { authenticated, canCreate, canDelete, canRead, canUpdate, isAllAdmin, isSuperAdmin, requireCsrfProtection, requireRecentAuthentication } from "#middlewares/auth.middleware.js";
@@ -92,6 +93,10 @@ router.get("/transactions", canRead('transactions'), pagination, TransactionHist
 router.get('/payouts', canRead('payouts'), pagination, PayoutController.adminList);
 router.post('/payouts/:payoutId/retry', canUpdate('payouts'), requireRecentAuthentication(), PayoutController.retry);
 router.post('/payouts/vendors/:vendorId/tax-deductions', canCreate('payouts'), requireRecentAuthentication(), PayoutController.addTaxDeduction);
+
+// ShipBubble label recovery can trigger a billable shipment booking.
+router.get('/shipbubble/label-issues', isSuperAdmin, pagination, ShipbubbleLabelController.getLabelBookingIssues);
+router.post('/shipbubble/quotes/:quoteId/retry', isSuperAdmin, requireRecentAuthentication(), ShipbubbleLabelController.retryLabelBooking);
 
 //returns
 router.get("/returns", canRead('returns'), pagination, ReturnController.getAllReturns);

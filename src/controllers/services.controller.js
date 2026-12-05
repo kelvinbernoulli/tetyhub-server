@@ -9,6 +9,7 @@ import {
 import { serviceError } from '#utils/service-state.js';
 import ERROR_CODES from '#utils/error.codes.js';
 import { respondWithError, respondWithSuccess } from '#utils/response.js';
+
 const validate = (schema, input) => {
     const { value, error } = schema.validate(input, { abortEarly: false });
     if (error)

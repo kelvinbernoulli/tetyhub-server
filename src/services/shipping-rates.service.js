@@ -33,7 +33,7 @@ function addressKey(address) {
         .digest('hex');
 }
 
-async function validatedAddress(address) {
+export async function validatedAddress(address) {
     const hash = addressKey(address);
     const existing = await pool.query(
         `SELECT address_code, address_data FROM shipbubble_validated_addresses
@@ -68,12 +68,16 @@ async function requestRatesWithFreshAddressOnInvalidCode(
     receiver,
     receiverAddress
 ) {
+    let requestBody = {
+        ...request,
+        sender_address_code: Number(senderAddress.address_code),
+        reciever_address_code: Number(receiverAddress.address_code),
+    };
     try {
-        return await Shipbubble.requestRates({
-            ...request,
-            sender_address_code: Number(senderAddress.address_code),
-            reciever_address_code: Number(receiverAddress.address_code),
-        });
+        return {
+            response: await Shipbubble.requestRates(requestBody),
+            requestBody,
+        };
     } catch (error) {
         const invalidCode = error?.status === 422
             ? String(error.message || '').match(
@@ -95,12 +99,14 @@ async function requestRatesWithFreshAddressOnInvalidCode(
             [hash, staleAddress.address_code]
         );
         const freshAddress = await validatedAddress(invalidAddress);
-        return Shipbubble.requestRates({
-            ...request,
-            sender_address_code: Number(senderAddress.address_code),
-            reciever_address_code: Number(receiverAddress.address_code),
+        requestBody = {
+            ...requestBody,
             [codeField]: Number(freshAddress.address_code),
-        });
+        };
+        return {
+            response: await Shipbubble.requestRates(requestBody),
+            requestBody,
+        };
     }
 }
 
@@ -121,6 +127,140 @@ function addCalendarDays(dateString, days) {
     const date = new Date(`${dateString}T00:00:00.000Z`);
     date.setUTCDate(date.getUTCDate() + days);
     return date.toISOString().slice(0, 10);
+}
+
+function nextShipbubblePickupDate() {
+    const now = lagosDateTime();
+    const today = `${now.year}-${now.month}-${now.day}`;
+    return addCalendarDays(today, Number(now.hour) >= 18 ? 1 : 0);
+}
+
+async function legacyRebookingInputs(quote) {
+    const categoryId = Number(quote.quote_data?.category_id);
+    const { rows: contextRows } = await pool.query(
+        `SELECT o.contact_email, customer.email AS customer_email,
+                sa.firstname, sa.lastname, sa.phone_one,
+                sa.address AS receiver_address, sa.city AS receiver_city,
+                sa.state AS receiver_state, sa.country AS receiver_country,
+                sa.zip_code AS receiver_zip_code,
+                vs.store_name, vs.email AS vendor_email, vs.phone_one AS vendor_phone,
+                vs.address AS vendor_address, vs.city AS vendor_city,
+                vs.state AS vendor_state, vs.postal_code AS vendor_postal_code,
+                co.name AS vendor_country, owner.email AS owner_email,
+                owner.phone AS owner_phone
+         FROM shipbubble_rate_quotes q
+         JOIN orders o ON o.id = q.order_id
+         JOIN users customer ON customer.id = o.user_id
+         JOIN shipping_addresses sa ON sa.order_id = o.id
+         JOIN vendors v ON v.id = q.vendor_id
+         JOIN users owner ON owner.id = v.user_id
+         LEFT JOIN vendor_settings vs ON vs.vendor_id = v.id
+         LEFT JOIN countries co ON co.id = vs.country_id
+         WHERE q.id = $1
+         ORDER BY sa.id DESC
+         LIMIT 1`,
+        [quote.id]
+    );
+    const context = contextRows[0];
+    if (!context)
+        throw new CheckoutError('The order is missing saved shipping address or vendor details', 422);
+
+    const { rows: itemRows } = await pool.query(
+        `SELECT oi.quantity, oi.price, oi.shipbubble_category_id,
+                p.name, p.description, p.weight, p.length, p.width, p.height,
+                COALESCE(pv.weight, p.weight) AS unit_weight
+         FROM order_items oi
+         JOIN products p ON p.id = oi.product_id
+         LEFT JOIN product_variants pv
+           ON pv.id = oi.variant_id AND pv.product_id = p.id
+          AND pv.vendor_id = oi.vendor_id
+         WHERE oi.order_id = $1 AND oi.vendor_id = $2
+           AND oi.shipbubble_category_id = $3 AND p.is_digital = false
+         ORDER BY oi.id`,
+        [quote.order_id, quote.vendor_id, categoryId]
+    );
+    if (!itemRows.length)
+        throw new CheckoutError('The order no longer has items for this ShipBubble package', 422);
+
+    const sender = {
+        name: context.store_name || 'Store',
+        email: context.vendor_email || context.owner_email,
+        phone: context.vendor_phone || context.owner_phone,
+        address: [
+            context.vendor_address,
+            context.vendor_city,
+            context.vendor_state,
+            context.vendor_postal_code,
+            context.vendor_country,
+        ].filter(Boolean).join(', '),
+    };
+    const receiver = {
+        name: `${context.firstname} ${context.lastname}`.trim(),
+        email: context.contact_email || context.customer_email,
+        phone: context.phone_one,
+        address: [
+            context.receiver_address,
+            context.receiver_city,
+            context.receiver_state,
+            context.receiver_country,
+            context.receiver_zip_code,
+        ].filter(Boolean).join(', '),
+    };
+    const packageItems = itemRows.map((item) => {
+        const weight = Number(item.unit_weight);
+        if (!Number.isFinite(weight) || weight <= 0)
+            throw new CheckoutError(`Shipping weight is missing for ${item.name}`, 422);
+        return {
+            name: item.name,
+            description: item.description || item.name,
+            unit_weight: String(weight),
+            unit_amount: String(item.price),
+            quantity: String(item.quantity),
+        };
+    });
+    return {
+        sender,
+        receiver,
+        request: {
+            pickup_date: nextShipbubblePickupDate(),
+            category_id: categoryId,
+            package_items: packageItems,
+            package_dimension: quote.quote_data?.package_dimension,
+            service_type: quote.quote_data?.service_type ?? undefined,
+        },
+    };
+}
+
+export async function requestFreshRatesForQuote(quote) {
+    let sender = quote.quote_data?.ship_from;
+    let receiver = quote.quote_data?.ship_to;
+    let request = quote.quote_data?.rate_request;
+
+    if (!sender || !receiver || !Array.isArray(request?.package_items)) {
+        ({ sender, receiver, request } = await legacyRebookingInputs(quote));
+    } else {
+        request = {
+            ...request,
+            pickup_date: nextShipbubblePickupDate(),
+        };
+    }
+
+    if (!sender.email || !sender.phone || !sender.address ||
+        !receiver.email || !receiver.phone || !receiver.address ||
+        !request.package_dimension || !request.package_items.length)
+        throw new CheckoutError('Saved shipment details are incomplete; update the order before retrying', 422);
+
+    const [senderAddress, receiverAddress] = await Promise.all([
+        validatedAddress(sender),
+        validatedAddress(receiver),
+    ]);
+    return requestRatesWithFreshAddressOnInvalidCode(
+        request,
+        sender,
+        senderAddress,
+        receiver,
+        receiverAddress
+    );
 }
 
 export async function listShipbubblePackageCategories() {
@@ -275,7 +415,7 @@ export async function requestVendorShippingRates(userId, vendorId, data) {
                 shipbubble_category_id: group.category_id,
             };
         });
-        const response = await requestRatesWithFreshAddressOnInvalidCode({
+        const { response, requestBody } = await requestRatesWithFreshAddressOnInvalidCode({
             reciever_address_code: Number(receiverAddress.address_code),
             pickup_date: pickupDate,
             category_id: group.category_id,
@@ -326,6 +466,9 @@ export async function requestVendorShippingRates(userId, vendorId, data) {
                 total_weight: parcel.total_weight,
                 destination_fingerprint: shippingDestinationFingerprint(data),
                 cart_fingerprint: shippingCartFingerprint(fingerprintItems),
+                rate_request: requestBody,
+                ship_from: sender,
+                ship_to: receiver,
                 request_token: requestToken,
                 service_code: String(courier.service_code),
                 courier_id: String(courier.courier_id),
