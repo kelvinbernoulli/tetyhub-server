@@ -5,12 +5,11 @@ import {
     CheckoutError,
     transaction,
     minorUnits,
-    assertGatewayCurrency,
+    majorUnits,
 } from '#utils/checkout.js';
 import {
     bookingTimes,
     remainingCapacity,
-    cancellationRefund,
 } from '#utils/booking.js';
 import { commissionAmount } from '#utils/commission.js';
 import {
@@ -21,8 +20,11 @@ import {
 export async function expireBookings(client = pool) {
     if (client === pool) return transaction(pool, (connection) => expireBookings(connection));
     const result = await client.query(`UPDATE service_bookings SET booking_status = 'expired', updated_at = NOW()
-        WHERE booking_status IN ('pending', 'accepted') AND payment_status = 'unpaid'
+        WHERE booking_status IN ('pending', 'negotiating')
         AND reservation_expires_at <= NOW() RETURNING *`);
+    await client.query(`UPDATE service_booking_offers SET status = 'withdrawn', responded_at = NOW()
+        WHERE status = 'pending' AND booking_id = ANY($1::integer[])`,
+    [result.rows.map(({ id }) => id)]);
     for (const booking of result.rows) await notifyBooking(client, booking, 'expired');
     return result;
 }
@@ -51,8 +53,7 @@ async function capacity(client, service, start, end, excludeBookingId = null) {
     const { rows } = await client.query(
         `SELECT scheduled_for, ends_at, buffer_mins FROM service_bookings
         WHERE service_id = $1 AND (booking_status IN ('confirmed', 'active', 'completed') OR
-            (booking_status IN ('pending', 'accepted') AND
-                (payment_status = 'review' OR reservation_expires_at > NOW())))
+            (booking_status IN ('pending', 'negotiating') AND reservation_expires_at > NOW()))
         AND scheduled_for < $3 AND ends_at + make_interval(mins => buffer_mins) > $2
         AND ($4::integer IS NULL OR id <> $4)`,
         [service.id, start, bufferedEnd, excludeBookingId]
@@ -78,6 +79,16 @@ export default class Booking {
             currency: service.currency,
             location_type: service.location_type,
         };
+    }
+
+    static async offers(id) {
+        const { rows } = await pool.query(
+            `SELECT id, booking_id, customer_id, vendor_id, offer_amount, message,
+                    status, response_note, created_at, responded_at
+             FROM service_booking_offers WHERE booking_id = $1 ORDER BY id`,
+            [id]
+        );
+        return rows;
     }
 
     static async create(userId, data) {
@@ -113,6 +124,7 @@ export default class Booking {
                         'Idempotency key was used for a different booking',
                         409
                     );
+                previous.offers = await this.offersWithClient(client, previous.id);
                 return previous;
             }
             // Serialize new reservations with concurrent service booking changes.
@@ -125,24 +137,6 @@ export default class Booking {
                 data.scheduled_for,
                 service.duration_mins
             );
-            assertGatewayCurrency(data.gateway, service.currency);
-            if (
-                service.currency !== data.expected_currency ||
-                minorUnits(service.base_price) !==
-                    minorUnits(data.expected_total)
-            )
-                throw new CheckoutError(
-                    'Service price changed; refresh before booking',
-                    409
-                );
-            await lockProviderEntitlements(client, service.vendor_id);
-            const { plan } = await getProviderPlan(client, service.vendor_id);
-            const commissionMinor = commissionAmount(
-                minorUnits(service.base_price),
-                plan.commissionPercent
-            );
-            const vendorMinor =
-                minorUnits(service.base_price) - commissionMinor;
             if (service.location_type === 'customer_location' && !data.location)
                 throw new CheckoutError('Customer location is required', 400);
             if ((await capacity(client, service, start, end)) < 1)
@@ -155,18 +149,15 @@ export default class Booking {
                 `INSERT INTO service_bookings
                 (user_id,service_id,vendor_id,currency_id,service_name,total,commission_rate,commission_amount,vendor_amount,scheduled_for,ends_at,buffer_mins,
                 location_type,location,cancellation_window_hours,cancellation_fee_percent,payment_method,
-                reservation_expires_at,checkout_key,checkout_hash,note)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
+                reservation_expires_at,checkout_key,checkout_hash,note,booking_status,payment_status)
+                VALUES ($1,$2,$3,$4,$5,$6,0,0,0,$7,$8,$9,$10,$11,$12,$13,NULL,$14,$15,$16,$17,'pending','not_required') RETURNING *`,
                 [
                     userId,
                     service.id,
                     service.vendor_id,
                     service.currency_id,
                     service.name,
-                    service.base_price,
-                    plan.commissionPercent,
-                    (commissionMinor / 100).toFixed(2),
-                    (vendorMinor / 100).toFixed(2),
+                    data.offer_amount.toFixed(2),
                     start,
                     end,
                     service.buffer_mins,
@@ -174,16 +165,32 @@ export default class Booking {
                     data.location ?? null,
                     service.cancellation_window_hours,
                     service.cancellation_fee_percent,
-                    data.gateway,
                     expiry,
                     data.idempotency_key,
                     hash,
                     data.note ?? null,
                 ]
             );
+            await client.query(
+                `INSERT INTO service_booking_offers
+                 (booking_id, customer_id, offer_amount, message)
+                 VALUES ($1, $2, $3, $4)`,
+                [rows[0].id, userId, data.offer_amount.toFixed(2), data.offer_message ?? null]
+            );
+            rows[0].offers = await this.offersWithClient(client, rows[0].id);
             await notifyBooking(client, rows[0], 'pending');
             return rows[0];
         });
+    }
+
+    static async offersWithClient(client, id) {
+        const { rows } = await client.query(
+            `SELECT id, booking_id, customer_id, vendor_id, offer_amount, message,
+                    status, response_note, created_at, responded_at
+             FROM service_booking_offers WHERE booking_id = $1 ORDER BY id`,
+            [id]
+        );
+        return rows;
     }
 
     static async list(ownerId, byVendor, { status, limit, offset }) {
@@ -194,11 +201,13 @@ export default class Booking {
             AND ($2::text IS NULL OR b.booking_status = $2) ORDER BY b.created_at DESC, b.id DESC LIMIT $3 OFFSET $4`,
             [ownerId, status ?? null, limit, offset]
         );
+        for (const booking of rows)
+            booking.offers = await this.offers(booking.id);
         return { items: rows, limit, offset };
     }
 
     static async view(id, ownerId, byVendor = false) {
-        return (
+        const booking = (
             (
                 await pool.query(
                     `SELECT b.*, c.code AS currency FROM service_bookings b
@@ -207,6 +216,8 @@ export default class Booking {
                 )
             ).rows[0] ?? null
         );
+        if (booking) booking.offers = await this.offers(booking.id);
+        return booking;
     }
 
     static async change(id, ownerId, byVendor, { status, reason }) {
@@ -221,25 +232,21 @@ export default class Booking {
             if (!booking) throw new CheckoutError('Booking not found', 404);
             const target = reason ? 'cancelled' : status;
             if (booking.booking_status === target) return booking;
-            let refund = '0.00';
             if (target === 'cancelled') {
                 if (
-                    !['pending', 'accepted', 'confirmed'].includes(
+                    !['pending', 'negotiating', 'confirmed'].includes(
                         booking.booking_status
                     ) ||
                     (!byVendor &&
-                        new Date(booking.scheduled_for) <= new Date()) ||
-                    booking.payment_status === 'review'
+                        new Date(booking.scheduled_for) <= new Date())
                 )
                     throw new CheckoutError(
                         'Booking cannot be cancelled in its current state',
                         409
                     );
-                refund = cancellationRefund(booking, byVendor);
             } else {
                 const allowed =
                     byVendor &&
-                    booking.payment_status === 'paid' &&
                     ((booking.booking_status === 'confirmed' &&
                         target === 'active' &&
                         new Date(booking.scheduled_for) <= new Date()) ||
@@ -255,56 +262,125 @@ export default class Booking {
             const updated = (
                 await client.query(
                     `UPDATE service_bookings SET booking_status = $1,
-                cancellation_reason = $2, refund_due = $3, reservation_expires_at = NULL,
+                cancellation_reason = $2, reservation_expires_at = NULL,
                 proposed_scheduled_for = NULL, proposed_ends_at = NULL, updated_at = NOW()
-                WHERE id = $4 RETURNING *`,
-                    [target, reason ?? null, refund, id]
+                WHERE id = $3 RETURNING *`,
+                    [target, reason ?? null, id]
                 )
             ).rows[0];
+            if (target === 'cancelled')
+                await client.query(
+                    `UPDATE service_booking_offers SET status = 'withdrawn', responded_at = NOW(),
+                     response_note = $2 WHERE booking_id = $1 AND status = 'pending'`,
+                    [id, reason ?? null]
+                );
             await notifyBooking(client, booking, target);
             return updated;
         });
     }
 
-    static async decide(id, vendorId, { decision, reason }) {
+    static async respondToOffer(id, ownerId, byVendor, { action, amount, message, reason }) {
         return transaction(pool, async (client) => {
             const booking = (
                 await client.query(
-                    `SELECT * FROM service_bookings WHERE id = $1 AND vendor_id = $2 FOR UPDATE`,
-                    [id, vendorId]
+                    `SELECT * FROM service_bookings WHERE id = $1
+                     AND ${byVendor ? 'vendor_id' : 'user_id'} = $2 FOR UPDATE`,
+                    [id, ownerId]
                 )
             ).rows[0];
             if (!booking) throw new CheckoutError('Booking not found', 404);
             if (
-                booking.booking_status !== 'pending' ||
-                booking.payment_status !== 'unpaid' ||
+                !['pending', 'negotiating'].includes(booking.booking_status) ||
                 !booking.reservation_expires_at ||
-                new Date(booking.reservation_expires_at) <= new Date()
+                new Date(booking.reservation_expires_at) <= new Date() ||
+                new Date(booking.scheduled_for) <= new Date()
             )
                 throw new CheckoutError(
-                    'Booking request is no longer awaiting a vendor decision',
+                    'This booking is no longer open for offers',
                     409
                 );
-
-            const accepted = decision === 'accept';
-            const status = accepted ? 'accepted' : 'declined';
-            const expiry = accepted
-                ? new Date(
-                      Math.min(
-                          Date.now() + 15 * 60000,
-                          new Date(booking.scheduled_for).getTime()
-                      )
-                  )
-                : null;
-            const updated = (
+            const offer = (
                 await client.query(
-                    `UPDATE service_bookings SET booking_status = $1,
-                    vendor_response_note = $2, reservation_expires_at = $3,
-                    updated_at = NOW() WHERE id = $4 RETURNING *`,
-                    [status, accepted ? null : reason, expiry, id]
+                    `SELECT * FROM service_booking_offers
+                     WHERE booking_id = $1 AND status = 'pending' FOR UPDATE`,
+                    [id]
                 )
             ).rows[0];
-            await notifyBooking(client, updated, status);
+            if (!offer) throw new CheckoutError('No open offer was found', 409);
+            const waitingForVendor = offer.customer_id != null;
+            if (byVendor !== waitingForVendor)
+                throw new CheckoutError('It is not your turn to respond to this offer', 409);
+
+            if (action === 'counter') {
+                await client.query(
+                    `UPDATE service_booking_offers SET status = 'countered', responded_at = NOW()
+                     WHERE id = $1`,
+                    [offer.id]
+                );
+                const created = await client.query(
+                    `INSERT INTO service_booking_offers
+                     (booking_id, customer_id, vendor_id, offer_amount, message)
+                     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+                    [id, byVendor ? null : ownerId, byVendor ? ownerId : null, amount.toFixed(2), message ?? null]
+                );
+                const updated = (
+                    await client.query(
+                        `UPDATE service_bookings SET booking_status = 'negotiating', total = $1,
+                         updated_at = NOW() WHERE id = $2 RETURNING *`,
+                        [amount.toFixed(2), id]
+                    )
+                ).rows[0];
+                updated.offers = await this.offersWithClient(client, id);
+                updated.current_offer = created.rows[0];
+                await notifyBooking(client, updated, 'offer_countered');
+                return updated;
+            }
+
+            if (action === 'decline') {
+                await client.query(
+                    `UPDATE service_booking_offers SET status = 'declined', response_note = $1,
+                     responded_at = NOW() WHERE id = $2`,
+                    [reason ?? null, offer.id]
+                );
+                const updated = (
+                    await client.query(
+                        `UPDATE service_bookings SET booking_status = 'declined',
+                         reservation_expires_at = NULL, updated_at = NOW()
+                         WHERE id = $1 RETURNING *`,
+                        [id]
+                    )
+                ).rows[0];
+                updated.offers = await this.offersWithClient(client, id);
+                await notifyBooking(client, updated, 'declined');
+                return updated;
+            }
+
+            await client.query(
+                `UPDATE service_booking_offers SET status = 'accepted', responded_at = NOW()
+                 WHERE id = $1`,
+                [offer.id]
+            );
+            await lockProviderEntitlements(client, booking.vendor_id);
+            const { plan } = await getProviderPlan(client, booking.vendor_id);
+            const grossMinor = minorUnits(offer.offer_amount);
+            const commissionMinor = commissionAmount(grossMinor, plan.commissionPercent);
+            const updated = (
+                await client.query(
+                    `UPDATE service_bookings SET booking_status = 'confirmed', total = $1,
+                     commission_rate = $2, commission_amount = $3, vendor_amount = $4,
+                     reservation_expires_at = NULL, vendor_response_note = NULL, updated_at = NOW()
+                     WHERE id = $5 RETURNING *`,
+                    [
+                        offer.offer_amount,
+                        plan.commissionPercent,
+                        majorUnits(commissionMinor),
+                        majorUnits(grossMinor - commissionMinor),
+                        id,
+                    ]
+                )
+            ).rows[0];
+            updated.offers = await this.offersWithClient(client, id);
+            await notifyBooking(client, updated, 'offer_accepted');
             return updated;
         });
     }
@@ -333,11 +409,10 @@ export default class Booking {
             ).rows[0];
             if (
                 booking.booking_status !== 'confirmed' ||
-                booking.payment_status !== 'paid' ||
                 new Date(booking.scheduled_for) <= new Date()
             )
                 throw new CheckoutError(
-                    'Only future, paid bookings can be rescheduled',
+                    'Only future confirmed bookings can be rescheduled',
                     409
                 );
             if (booking.proposed_scheduled_for)
@@ -413,7 +488,6 @@ export default class Booking {
             ).rows[0];
             if (
                 booking.booking_status !== 'confirmed' ||
-                booking.payment_status !== 'paid' ||
                 !booking.proposed_scheduled_for ||
                 !booking.proposed_ends_at ||
                 new Date(booking.scheduled_for) <= new Date() ||

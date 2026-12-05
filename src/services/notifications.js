@@ -88,20 +88,24 @@ export async function notifyBooking(
     const metadata = { booking_id: booking.id, status };
     const messageByStatus = {
         pending: 'A new booking request is waiting for the vendor to respond.',
-        accepted: 'The vendor accepted your booking. Complete payment before the reservation expires.',
+        accepted: 'The vendor accepted your booking.',
+        negotiating: 'A counteroffer is waiting for your response.',
+        offer_countered: 'A new service booking offer is waiting for your response.',
+        offer_accepted: 'The service booking amount was agreed and the booking is confirmed.',
         declined: 'The vendor declined your booking request.',
-        expired: 'The booking request or payment window expired.',
+        expired: 'The booking request expired before both parties agreed on an amount.',
         reschedule_proposed: 'The vendor proposed a new booking time. Review it and approve or decline.',
         reschedule_approved: 'The buyer approved the proposed booking time.',
         reschedule_declined: 'The buyer declined the proposed booking time.',
-        payment_review:
-            'Your booking payment needs review because the reservation is no longer available.',
     };
     const vendorMessageByStatus = {
         pending: 'A new customer booking request is waiting for your response.',
-        accepted: 'You accepted this booking. The customer can now pay before the reservation expires.',
+        accepted: 'You accepted this booking.',
+        negotiating: 'A counteroffer is waiting for your response.',
+        offer_countered: 'A new service booking offer is waiting for your response.',
+        offer_accepted: 'The service booking amount was agreed and the booking is confirmed.',
         declined: 'You declined this booking request.',
-        expired: 'This booking request or payment window expired.',
+        expired: 'This booking request expired before both parties agreed on an amount.',
         reschedule_proposed: 'Your proposed booking time is awaiting buyer approval.',
         reschedule_approved: 'The buyer approved your proposed booking time.',
         reschedule_declined: 'The buyer declined your proposed booking time.',
@@ -129,16 +133,6 @@ export async function notifyBooking(
             'Booking updated',
             vendorMessageByStatus[status] ??
                 `Booking #${booking.id} is ${status.replaceAll('_', ' ')}.`,
-            metadata,
-            client
-        );
-    }
-    if (status === 'payment_review') {
-        await Notification.createMany(
-            await platformRecipients(client, 'payments'),
-            'payment_review',
-            'Booking payment needs review',
-            'A booking payment arrived after its reservation ended. Review the payment.',
             metadata,
             client
         );

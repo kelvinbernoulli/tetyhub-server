@@ -38,10 +38,9 @@ Responses retain the existing `{ success, message, result, code }` envelope. The
 | Order status change | Buyer |
 | Order cancelled or unpaid reservation expired | Buyer and related vendor owners/staff |
 | Late order payment needing review | Buyer, related vendors, platform payment staff |
-| Booking created awaiting payment | Customer |
+| Booking request or counteroffer | Customer and vendor owners/staff with service read access |
 | Booking confirmed, active, completed or cancelled | Customer and vendor owners/staff with service read access |
-| Unpaid booking expired | Customer |
-| Late booking payment needing review | Customer, related vendor staff, platform payment staff |
+| Booking negotiation expired | Customer and vendor owners/staff with service read access |
 | Verified terminal payment failure | Paying user, with repeated failure states suppressed |
 | Shipment created, public details/status changed, tracking event added | Buyer |
 | Return submitted | Customer and vendor owners/staff for the returned items |

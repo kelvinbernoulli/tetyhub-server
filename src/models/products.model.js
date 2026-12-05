@@ -1,5 +1,8 @@
 import pool from '#services/pg_pool.js';
-import { S3upload, S3delete } from '#services/s3bucket.js';
+import {
+    S3upload, S3delete, S3getObject,
+    S3uploadDigitalBook, S3deleteDigitalBook,
+} from '#services/s3bucket.js';
 import { randomUUID } from 'node:crypto';
 import slugify from 'slugify';
 import { productObjectKey } from '#utils/product-media.js';
@@ -400,16 +403,26 @@ function selection(vendorView = false) {
         ` || jsonb_build_object('in_stock', (NOT p.track_inventory OR pv.stock > 0), 'option_values',COALESCE((SELECT jsonb_agg(vov.option_value_id ORDER BY vov.option_value_id) FROM variant_option_values vov WHERE vov.variant_id=pv.id),'[]'::jsonb)) ORDER BY pv.id) FROM product_variants pv WHERE pv.product_id=p.id AND pv.status='active'),'[]'::jsonb) AS variants,
  (SELECT ROUND(AVG(r.rating),1) FROM reviews r WHERE r.product_id=p.id AND r.status='approved') AS avg_rating,
  (SELECT COUNT(*)::int FROM reviews r WHERE r.product_id=p.id AND r.status='approved') AS review_count,
- (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.product_id=p.id) AS total_sold`
+ (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.product_id=p.id) AS total_sold` +
+        (vendorView
+            ? `, (SELECT jsonb_build_object(
+                    'file_name', df.file_name,
+                    'file_size_bytes', df.file_size_bytes,
+                    'uploaded_at', df.uploaded_at
+                ) FROM product_digital_files df WHERE df.product_id = p.id) AS digital_file`
+            : '')
     );
 }
 const joins =
     'LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN subcategories sc ON sc.id = p.subcategory_id';
 export class Product {
     static storage = { upload: S3upload, delete: S3delete };
+    static digitalStorage = { upload: S3uploadDigitalBook, delete: S3deleteDigitalBook };
     static async create(vendorId, data) {
         requireVendor(vendorId);
         return transaction(async (client, state) => {
+            if (data.is_digital && data.status === 'active')
+                throw productError('Create the digital product as a draft, upload its PDF, then activate it');
             checkPrices(data);
             await validateRelations(client, data);
             if (data.has_variants === true && !data.variants?.length)
@@ -453,6 +466,14 @@ export class Product {
             );
             if (!rows.length) return null;
             const existing = rows[0];
+            if (data.is_digital === false && existing.is_digital) {
+                const { rows: files } = await client.query(
+                    'SELECT 1 FROM product_digital_files WHERE product_id = $1',
+                    [productId]
+                );
+                if (files.length)
+                    throw productError('Remove the attached PDF before changing this to a physical product');
+            }
             checkPrices({ ...existing, ...data });
             await validateRelations(client, { ...existing, ...data });
             const fields = pick(data, PRODUCT_FIELDS);
@@ -490,6 +511,17 @@ export class Product {
             );
             if (hasVariants !== undefined) fields.has_variants = hasVariants;
             const nextProduct = { ...existing, ...fields };
+            if (
+                nextProduct.status === 'active' && nextProduct.is_digital &&
+                (data.status === 'active' || data.is_digital === true)
+            ) {
+                const { rows: files } = await client.query(
+                    'SELECT 1 FROM product_digital_files WHERE product_id = $1',
+                    [productId]
+                );
+                if (!files.length)
+                    throw productError('Upload a PDF before activating a digital product');
+            }
             const shippingFieldsChanged = [
                 'shipbubble_category_id', 'weight', 'length', 'width', 'height',
                 'free_shipping', 'is_digital', 'variants', 'has_variants',
@@ -517,6 +549,172 @@ export class Product {
             [productId, vendorId]
         );
         return rows[0] ?? null;
+    }
+    static async uploadDigitalFile(productId, vendorId, file, fileName) {
+        requireVendor(vendorId);
+        if (!Buffer.isBuffer(file) || file.length < 8 || file.length > 25 * 1024 * 1024)
+            throw productError('PDF must be between 8 bytes and 25 MiB', 400);
+        if (file.subarray(0, 5).toString('ascii') !== '%PDF-')
+            throw productError('Uploaded file is not a valid PDF', 400);
+        const safeName = String(fileName || 'book.pdf')
+            .replaceAll('/', '_')
+            .replaceAll('\\', '_')
+            .replace(/[\r\n\0]/g, '_')
+            .trim()
+            .slice(0, 255) || 'book.pdf';
+        if (!safeName.toLowerCase().endsWith('.pdf'))
+            throw productError('PDF filename must end with .pdf', 400);
+
+        const { rows: productRows } = await pool.query(
+            `SELECT id FROM products WHERE id = $1 AND vendor_id = $2
+             AND is_digital = true AND deleted_at IS NULL`,
+            [productId, vendorId]
+        );
+        if (!productRows.length) throw productError('Digital product not found', 404);
+
+        const key = `products/digital-books/${vendorId}/${productId}/${randomUUID()}.pdf`;
+        const uploaded = await Product.digitalStorage.upload(
+            { buffer: file, mimetype: 'application/pdf' },
+            key
+        );
+        if (uploaded.error) throw productError('Unable to upload book PDF', 502);
+
+        let previousKey;
+        try {
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                const { rows: locked } = await client.query(
+                    `SELECT id FROM products WHERE id = $1 AND vendor_id = $2
+                     AND is_digital = true AND deleted_at IS NULL FOR UPDATE`,
+                    [productId, vendorId]
+                );
+                if (!locked.length) throw productError('Digital product not found', 404);
+                const { rows: old } = await client.query(
+                    'SELECT s3_object_key FROM product_digital_files WHERE product_id = $1 FOR UPDATE',
+                    [productId]
+                );
+                previousKey = old[0]?.s3_object_key;
+                if (previousKey) {
+                    const { rows: sales } = await client.query(
+                        `SELECT 1 FROM order_items oi
+                         JOIN orders o ON o.id = oi.order_id
+                         WHERE oi.product_id = $1 AND o.payment_status = 'paid'
+                         LIMIT 1`,
+                        [productId]
+                    );
+                    if (sales.length)
+                        throw productError('A book PDF cannot be replaced after a paid purchase; create a new product version', 409);
+                }
+                await client.query(
+                    `INSERT INTO product_digital_files
+                        (product_id, s3_object_key, file_name, file_size_bytes)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (product_id) DO UPDATE SET
+                        s3_object_key = EXCLUDED.s3_object_key,
+                        file_name = EXCLUDED.file_name,
+                        file_size_bytes = EXCLUDED.file_size_bytes,
+                        uploaded_at = NOW()`,
+                    [productId, key, safeName, file.length]
+                );
+                await client.query('COMMIT');
+            } catch (error) {
+                await client.query('ROLLBACK').catch(() => {});
+                throw error;
+            } finally {
+                client.release();
+            }
+        } catch (error) {
+            await Product.digitalStorage.delete(key);
+            throw error;
+        }
+        if (previousKey) await Product.digitalStorage.delete(previousKey);
+        return { product_id: productId, file_name: safeName, file_size_bytes: file.length };
+    }
+    static async removeDigitalFile(productId, vendorId) {
+        requireVendor(vendorId);
+        const client = await pool.connect();
+        let file;
+        try {
+            await client.query('BEGIN');
+            const { rows: products } = await client.query(
+                `SELECT id FROM products WHERE id = $1 AND vendor_id = $2
+                 AND is_digital = true AND deleted_at IS NULL FOR UPDATE`,
+                [productId, vendorId]
+            );
+            if (!products.length) throw productError('Digital product not found', 404);
+            const { rows: sales } = await client.query(
+                `SELECT 1 FROM order_items oi
+                 JOIN orders o ON o.id = oi.order_id
+                 WHERE oi.product_id = $1 AND o.payment_status = 'paid'
+                 LIMIT 1`,
+                [productId]
+            );
+            if (sales.length)
+                throw productError('The PDF cannot be removed after a paid purchase; archive the product to stop new sales', 409);
+            const { rows } = await client.query(
+                `DELETE FROM product_digital_files WHERE product_id = $1
+                 RETURNING s3_object_key`,
+                [productId]
+            );
+            file = rows[0];
+            if (file)
+                await client.query(
+                    `UPDATE products SET status = 'draft', updated_at = NOW()
+                     WHERE id = $1 AND status = 'active'`,
+                    [productId]
+                );
+            await client.query('COMMIT');
+        } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+        } finally {
+            client.release();
+        }
+        if (file) await Product.digitalStorage.delete(file.s3_object_key);
+        return { product_id: productId, removed: Boolean(file) };
+    }
+    static async listPurchasedDigitalProducts(userId) {
+        const { rows } = await pool.query(
+            `SELECT DISTINCT ON (p.id)
+                p.id AS product_id, p.name, p.slug, p.thumbnail,
+                oi.order_id, df.file_name, df.file_size_bytes, df.uploaded_at
+             FROM orders o
+             JOIN order_items oi ON oi.order_id = o.id
+             JOIN products p ON p.id = oi.product_id AND p.is_digital = true
+             JOIN product_digital_files df ON df.product_id = p.id
+             WHERE o.user_id = $1 AND o.payment_status = 'paid'
+               AND NOT EXISTS (
+                 SELECT 1 FROM return_items ri
+                 JOIN returns r ON r.id = ri.return_id
+                 JOIN order_refunds rf ON rf.return_id = r.id AND rf.status = 'processed'
+                 WHERE ri.order_item_id = oi.id
+               )
+             ORDER BY p.id, o.created_at DESC`,
+            [userId]
+        );
+        return rows;
+    }
+    static async getPurchasedDigitalFile(userId, productId) {
+        const { rows } = await pool.query(
+            `SELECT df.s3_object_key, df.file_name, df.file_size_bytes
+             FROM orders o
+             JOIN order_items oi ON oi.order_id = o.id
+             JOIN products p ON p.id = oi.product_id AND p.is_digital = true
+             JOIN product_digital_files df ON df.product_id = p.id
+             WHERE o.user_id = $1 AND p.id = $2 AND o.payment_status = 'paid'
+               AND NOT EXISTS (
+                 SELECT 1 FROM return_items ri
+                 JOIN returns r ON r.id = ri.return_id
+                 JOIN order_refunds rf ON rf.return_id = r.id AND rf.status = 'processed'
+                 WHERE ri.order_item_id = oi.id
+               )
+             ORDER BY o.created_at DESC LIMIT 1`,
+            [userId, productId]
+        );
+        if (!rows.length) throw productError('Purchased book not found', 404);
+        const file = await S3getObject(rows[0].s3_object_key);
+        return { ...rows[0], body: file.Body };
     }
     static async findByKey(conditions, vendorId, client = pool) {
         requireVendor(vendorId);

@@ -377,6 +377,7 @@ model products {
   order_items    order_items[]
   reviews        reviews[]
   wishlist_items wishlist_items[]
+  digital_file   product_digital_files?
   coupons        coupons[]
 
   @@index([currency_id])
@@ -396,6 +397,16 @@ model product_images {
   // Relations
   product products @relation(fields: [product_id], references: [id], onDelete: Cascade)
   vendor  vendors  @relation(fields: [vendor_id], references: [id], onDelete: Cascade)
+}
+
+model product_digital_files {
+  product_id      Int      @id
+  s3_object_key   String   @unique
+  file_name       String   @db.VarChar(255)
+  file_size_bytes BigInt
+  uploaded_at     DateTime @default(now()) @db.Timestamptz(3)
+
+  product products @relation(fields: [product_id], references: [id], onDelete: Cascade)
 }
 
 model product_variants {
@@ -952,15 +963,35 @@ model service_bookings {
   service_id       Int      @map("service_id")
   scheduled_for    DateTime @map("scheduled_for")
   booking_status   String   @default("pending") @map("booking_status") // pending, confirmed, active, completed, cancelled
+  cancellation_reason String? @map("cancellation_reason")
   additional_notes String?  @map("additional_notes")
   completed_at     DateTime? @db.Timestamptz(3)
 
   // Relations
   service services @relation(fields: [service_id], references: [id]) // Linked safely here
   vendor_ledger_entries vendor_ledger_entries[]
+  offers service_booking_offers[]
 
   @@index([service_id, booking_status])
   @@map("service_bookings")
+}
+
+model service_booking_offers {
+  id            Int      @id @default(autoincrement())
+  booking_id    Int
+  customer_id   Int?
+  vendor_id     Int?
+  offer_amount  Decimal  @db.Decimal(10, 2)
+  message       String?
+  status        String   @default("pending")
+  response_note String?
+  created_at    DateTime @default(now()) @db.Timestamptz(3)
+  responded_at  DateTime? @db.Timestamptz(3)
+
+  booking service_bookings @relation(fields: [booking_id], references: [id], onDelete: Cascade)
+
+  @@index([booking_id, id])
+  @@map("service_booking_offers")
 }
 
 model payout_batches {

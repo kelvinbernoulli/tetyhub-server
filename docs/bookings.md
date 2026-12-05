@@ -1,121 +1,98 @@
 # Service bookings
 
-Orders and cart checkout handle products only. A service booking is a separate
-reservation owned by the customer and the service's vendor. Apply pending Prisma
-migrations before deploying; migrations do not run automatically at startup.
+Service bookings are separate from product orders. Payments are currently out
+of scope for service bookings. Customers and vendors negotiate the service
+amount before the booking is confirmed.
 
-## Booking flow
+## Bargaining flow
 
-1. A customer requests a slot. The request is held for up to 24 hours, capped at
-   the service start time, while the vendor decides.
-2. The vendor accepts or declines. A decline requires a reason and does not
-   charge the customer.
-3. Acceptance opens a payment window of up to 15 minutes, capped at the service
-   start time. The customer can then initialize Paystack payment.
-4. Only verified payment confirms the booking. Vendors can start a confirmed,
-   paid booking at or after its start and mark it completed at or after its end.
-5. For a future, paid booking, the vendor can propose a different time. The
-   existing time remains in force until the customer accepts; the proposed slot
-   is checked again for capacity when accepted.
+1. The customer requests an available slot with an opening `offer_amount`.
+   That offer is sent to the vendor and the slot is held for up to 24 hours,
+   capped at the service start time.
+2. The recipient of the current offer can accept, counter with another amount,
+   or decline. Every offer is retained in the booking's `offers` history.
+3. An accepted offer sets the booking's agreed `total` and changes its status
+   to `confirmed`. No payment is initialized or required.
+4. A confirmed booking can be started at or after its scheduled time and
+   completed at or after its end. Future confirmed bookings can be rescheduled
+   using the existing proposal flow.
 
-The application currently launches with Paystack and NGN. Payment confirmation
-does not mean funds are held in escrow or that vendor payout is delayed; refund
-amounts are recorded for reconciliation and must be issued through the payment
-provider until a supported marketplace hold-and-release arrangement is in
-place.
+Booking creation returns HTTP 201. New bookings have `payment_status` set to
+`not_required`. Vendor commission is calculated from the agreed amount, but
+no payment or vendor ledger credit is created by agreeing to an amount.
 
 ## Customer API
 
-Paths below use the existing `/v1/api` prefix (or configured API version).
+Paths use the existing `/v1/api` prefix (or configured API version).
 Authenticated mutations require the session CSRF token in `X-CSRF-Token`.
 
 - `GET /services/:serviceId/availability?scheduled_for=2027-01-15T10%3A00%3A00Z`
-  returns price, currency, end time, location type, and remaining capacity.
-  Availability is advisory; booking creation checks it again.
-- `POST /service/book` submits a booking request:
+  returns the listed price, currency, end time, location type, and remaining
+  capacity. Availability is advisory; booking creation checks it again.
+- `POST /service/book` starts a negotiation:
 
   ```json
   {
     "service_id": 3,
     "scheduled_for": "2027-01-15T10:00:00Z",
-    "gateway": "paystack",
-    "expected_currency": "NGN",
-    "expected_total": 5000,
+    "offer_amount": 4500,
+    "offer_message": "Can you do this for 4,500?",
     "idempotency_key": "4691a072-9c05-4555-a9d8-7c20753e2131",
+    "location": "12 Example Street",
     "note": "Initial consultation"
   }
   ```
 
   Supply `location` when the service takes place at the customer's location.
-  Times require an explicit UTC offset or `Z`, must be in the future and within
-  one year. Reuse the same UUID idempotency key and payload on retries; a
-  different payload with the same key returns 409. The server snapshots price
-  and booking policy. The request is not payable until the vendor accepts.
-- `GET /bookings` and `GET /bookings/:bookingId` return the customer's bookings.
-- `POST /bookings/:bookingId/payment` initializes or resumes Paystack payment.
-  It is payable only after vendor acceptance and before `reservation_expires_at`.
+  Amounts must be positive and have at most two decimal places. Times require
+  an explicit UTC offset or `Z`, must be in the future and within one year.
+  Reuse the same UUID idempotency key and payload on retries; a different
+  payload with the same key returns 409.
+- `GET /bookings` and `GET /bookings/:bookingId` return the customer's bookings
+  and their offer history.
+- `POST /bookings/:bookingId/offer-response` responds to the current vendor
+  offer. Accept with `{ "action": "accept" }`, counter with
+  `{ "action": "counter", "amount": 4700, "message": "..." }`, or decline
+  with `{ "action": "decline", "reason": "..." }`.
 - `PATCH /bookings/:bookingId/reschedule` responds to a vendor proposal with
   `{ "accept": true }` or `{ "accept": false }`. Accepting rechecks capacity.
 - `PATCH /bookings/:bookingId/cancel` with `{ "reason": "Plans changed" }`
-  cancels a pending, accepted, or confirmed booking before its start. Paid
-  cancellations record `refund_due`; this is not confirmation that Paystack
-  issued a refund.
+  cancels a pending, negotiating, or confirmed booking before its start.
 
-Booking creation shares the existing checkout rate limit, and payment
-initialization shares the payment rate limit. Paystack webhooks confirm bookings;
-late payments after cancellation or expiry enter `payment_review` for
-reconciliation.
+The customer can respond only when the pending offer was made by the vendor.
+The booking status is `pending` for the initial customer offer, `negotiating`
+while counteroffers are exchanged, and `confirmed` once an offer is accepted.
+The `offers` list identifies each offer's proposer and whether it is pending,
+countered, accepted, declined, or withdrawn.
 
 ## Vendor API
 
-Under `/v1/api/vendor`, using the authenticated vendor scope (including vendor
-admins with service permissions):
+Under `/v1/api/vendor`, using the authenticated vendor scope and service
+permissions:
 
-- `GET /bookings` and `GET /bookings/:bookingId` list only bookings belonging
-  to that vendor.
-- `PATCH /bookings/:bookingId/decision` accepts or declines a pending request:
-
-  ```json
-  { "decision": "accept" }
-  ```
-
-  Or decline with a required reason:
-
-  ```json
-  { "decision": "decline", "reason": "Unavailable at that time" }
-  ```
-
-- `PATCH /bookings/:bookingId/reschedule` proposes a time:
-
-  ```json
-  { "scheduled_for": "2027-01-16T10:00:00Z" }
-  ```
-
-  Only one proposal can be pending at a time. The buyer must accept it before
-  the confirmed time changes.
+- `GET /bookings` and `GET /bookings/:bookingId` list only that vendor's
+  bookings and offer histories.
+- `POST /bookings/:bookingId/offer-response` accepts, counters, or declines
+  the current customer offer using the same JSON actions as the customer API.
+  The vendor can respond only when the pending offer was made by the customer.
+- `PATCH /bookings/:bookingId/reschedule` proposes a time. Only one proposal
+  can be pending; the buyer must accept it before the confirmed time changes.
 - `PATCH /bookings/:bookingId/status` with `{ "status": "active" }` starts a
-  paid, confirmed booking at or after its scheduled start. `completed` is
-  allowed from active at or after its scheduled end.
-- `PATCH /bookings/:bookingId/cancel` with a reason cancels pending, accepted,
-  or confirmed bookings. Vendor cancellation records the full paid amount as
-  `refund_due`.
+  confirmed booking at or after its scheduled start. `completed` is allowed
+  from active at or after its scheduled end.
+- `PATCH /bookings/:bookingId/cancel` with a reason cancels pending,
+  negotiating, or confirmed bookings.
 
-## Capacity, expiry, and migrations
+## Capacity, expiry, and migration
 
 Service-row locks serialize overlapping reservations and reschedule approval.
-Capacity includes pending vendor decisions, accepted payment windows, confirmed
-and active bookings, and session buffers. A proposed time does not reserve
-capacity until the buyer accepts it; approval rechecks availability. The
-30-second checkout worker expires unpaid requests and accepted payment windows.
+Capacity includes pending and negotiating bookings until their reservation
+expires, confirmed and active bookings, and session buffers. A proposed time
+does not reserve capacity until the buyer accepts it; approval rechecks
+availability. The 30-second checkout worker expires negotiations that reach
+their reservation deadline.
 
-The new `20261008180000_vendor_booking_lifecycle` migration adds vendor response
-and proposed-reschedule data, and preserves already-initialized payment sessions
-from the previous flow. The earlier separation migration refuses to discard
-legacy service order items; reconcile those sales, order totals, and payments
-before applying it.
-
-Run `node --test test/bookings.test.js` for unit coverage. Set
-`BOOKING_DATABASE_URL` to a disposable PostgreSQL database and run
-`node --test test/bookings-database.test.js` for migration, concurrency, and
-payment integration coverage. The database test creates and drops an isolated
-schema; without the explicit URL it skips.
+Apply the new `20261205120000_service_booking_offers` Prisma migration before
+deploying. It creates the offer history table, marks payments as not required
+by default, preserves an offer record for existing requests, and converts old
+vendor-accepted unpaid bookings to confirmed bookings.

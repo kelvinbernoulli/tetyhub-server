@@ -1,5 +1,4 @@
 import Booking from '#models/booking.model.js';
-import BookingPayment from '#models/booking-payment.model.js';
 import {
     bookingIdSchema,
     createBookingSchema,
@@ -7,7 +6,7 @@ import {
     bookingListSchema,
     cancelBookingSchema,
     bookingStatusSchema,
-    bookingDecisionSchema,
+    bookingOfferResponseSchema,
     bookingRescheduleProposalSchema,
     bookingRescheduleResponseSchema,
 } from '#schemas/booking.schema.js';
@@ -27,34 +26,33 @@ const owner = (req, vendor = false) => {
     return id;
 };
 const id = (req) => validate(bookingIdSchema, req.params.bookingId);
-const endpoint =
-    (work, message, status = 200) =>
-        async (req, res) => {
-            try {
-                const result = await work(req);
-                if (result == null)
-                    throw new CheckoutError('Booking not found', 404);
-                return respondWithSuccess(res, status, message, result);
-            } catch (error) {
-                const code = error instanceof CheckoutError ? error.code : 500;
-                if (code >= 500)
-                    console.error('Booking request failed:', error.message);
-                return respondWithError(
-                    res,
-                    code,
-                    code < 500
-                        ? error.message
-                        : 'Booking request failed; retry shortly',
-                    code === 404
-                        ? ERROR_CODES.RESOURCE_NOT_FOUND
-                        : code === 409
-                            ? ERROR_CODES.RESOURCE_CONFLICT
-                            : code >= 500
-                                ? ERROR_CODES.INTERNAL_SERVER_ERROR
-                                : ERROR_CODES.VALIDATION_ERROR
-                );
-            }
-        };
+const endpoint = (work, message, status = 200) => async (req, res) => {
+    try {
+        const result = await work(req);
+        if (result == null)
+            throw new CheckoutError('Booking not found', 404);
+        return respondWithSuccess(res, status, message, result);
+    } catch (error) {
+        const code = error instanceof CheckoutError ? error.code : 500;
+        if (code >= 500)
+            console.error('Booking request failed:', error.message);
+        return respondWithError(
+            res,
+            code,
+            code < 500
+                ? error.message
+                : 'Booking request failed; retry shortly',
+            code === 404
+                ? ERROR_CODES.RESOURCE_NOT_FOUND
+                : code === 409
+                    ? ERROR_CODES.RESOURCE_CONFLICT
+                    : code >= 500
+                        ? ERROR_CODES.INTERNAL_SERVER_ERROR
+                        : ERROR_CODES.VALIDATION_ERROR
+        );
+    }
+};
+
 export const availability = endpoint(
     (req) =>
         Booking.availability(
@@ -63,21 +61,25 @@ export const availability = endpoint(
         ),
     'Availability retrieved'
 );
+
 export const create = endpoint(
     (req) =>
         Booking.create(owner(req), validate(createBookingSchema, req.body)),
-    'Booking request sent to vendor',
-    200
+    'Booking request sent successfully',
+    201
 );
+
 export const list = endpoint(
     (req) =>
         Booking.list(owner(req), false, validate(bookingListSchema, req.query)),
-    'Bookings retrieved'
+    'Bookings retrieved successfully'
 );
+
 export const view = endpoint(
     (req) => Booking.view(id(req), owner(req)),
-    'Booking retrieved'
+    'Booking retrieved successfully'
 );
+
 export const cancel = endpoint(
     (req) =>
         Booking.change(
@@ -86,12 +88,9 @@ export const cancel = endpoint(
             false,
             validate(cancelBookingSchema, req.body)
         ),
-    'Booking cancelled'
+    'Booking cancelled successfully'
 );
-export const pay = endpoint(
-    (req) => BookingPayment.initiate(owner(req), id(req)),
-    'Booking payment initialized'
-);
+
 export const vendorList = endpoint(
     (req) =>
         Booking.list(
@@ -99,12 +98,14 @@ export const vendorList = endpoint(
             true,
             validate(bookingListSchema, req.query)
         ),
-    'Bookings retrieved'
+    'Bookings retrieved successfully'
 );
+
 export const vendorView = endpoint(
     (req) => Booking.view(id(req), owner(req, true), true),
-    'Booking retrieved'
+    'Booking retrieved successfully'
 );
+
 export const vendorCancel = endpoint(
     (req) =>
         Booking.change(
@@ -113,8 +114,9 @@ export const vendorCancel = endpoint(
             true,
             validate(cancelBookingSchema, req.body)
         ),
-    'Booking cancelled'
+    'Booking cancelled successfully'
 );
+
 export const vendorStatus = endpoint(
     (req) =>
         Booking.change(
@@ -125,15 +127,28 @@ export const vendorStatus = endpoint(
         ),
     'Booking status updated'
 );
-export const vendorDecision = endpoint(
+
+export const customerOfferResponse = endpoint(
     (req) =>
-        Booking.decide(
+        Booking.respondToOffer(
+            id(req),
+            owner(req),
+            false,
+            validate(bookingOfferResponseSchema, req.body)
+        ),
+    'Offer response recorded'
+);
+export const vendorOfferResponse = endpoint(
+    (req) =>
+        Booking.respondToOffer(
             id(req),
             owner(req, true),
-            validate(bookingDecisionSchema, req.body)
+            true,
+            validate(bookingOfferResponseSchema, req.body)
         ),
-    'Booking decision recorded'
+    'Offer response recorded'
 );
+
 export const vendorProposeReschedule = endpoint(
     (req) =>
         Booking.proposeReschedule(
@@ -143,6 +158,7 @@ export const vendorProposeReschedule = endpoint(
         ),
     'Reschedule proposal sent to buyer'
 );
+
 export const respondToReschedule = endpoint(
     (req) =>
         Booking.respondToReschedule(

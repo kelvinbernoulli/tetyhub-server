@@ -66,12 +66,16 @@ export class Category {
         }
     }
 
-    static async fetch({ limit = 20, offset = 0 } = {}) {
+    static async fetch({ limit = 20, offset = 0, type = null } = {}) {
         const result = await pool.query(`
             SELECT * FROM categories
+            WHERE status = true
+              AND ($1::text IS NULL OR type::text = $1
+                   OR ($1 = 'product' AND type::text = 'both')
+                   OR ($1 = 'service' AND type::text = 'both'))
             ORDER BY created_at DESC
-            LIMIT $1 OFFSET $2`,
-            [limit, offset]
+            LIMIT $2 OFFSET $3`,
+            [type, limit, offset]
         );
         return result;
     }

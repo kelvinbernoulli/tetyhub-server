@@ -109,7 +109,12 @@ export const fetchSubcategories = async (req, res) => {
 
         const { limit, offset } = pagination;
 
-        const result = await Subcategory.fetch({ limit, offset });
+        const categoryId = req.query?.category_id == null
+            ? null
+            : Number(req.query.category_id);
+        if (categoryId !== null && (!Number.isSafeInteger(categoryId) || categoryId < 1))
+            return respondWithError(res, 400, 'Invalid category_id', ERROR_CODES.VALIDATION_ERROR);
+        const result = await Subcategory.fetch({ limit, offset, category_id: categoryId });
         if (result === null) {
             return respondWithError(res, 404, 'No subcategories found', ERROR_CODES.RESOURCE_NOT_FOUND);
         }

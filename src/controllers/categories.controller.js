@@ -107,7 +107,10 @@ export const fetchCategories = async (req, res) => {
         
         const { limit, offset } = pagination;
 
-        const result = await Category.fetch({ limit, offset });
+        const type = req.query?.type ?? null;
+        if (type !== null && !['product', 'service', 'both'].includes(type))
+            return respondWithError(res, 400, 'Invalid category type', ERROR_CODES.VALIDATION_ERROR);
+        const result = await Category.fetch({ limit, offset, type });
         if (result.rowCount === 0) {
             return respondWithError(res, 404, 'No categories found', ERROR_CODES.RESOURCE_NOT_FOUND);
         }

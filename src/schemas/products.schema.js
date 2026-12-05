@@ -44,16 +44,14 @@ const validatePrices = (value, helpers) => {
 const variantSchema = Joi.object({
     sku: Joi.string().trim().max(100).allow(null),
     barcode: Joi.string().trim().max(100).allow(null),
-    price: Joi.number().strict().precision(2).min(0).max(MAX_PRICE).required(),
+    price: Joi.number().precision(2).min(0).max(MAX_PRICE).required(),
     compare_at_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
         .max(MAX_PRICE)
         .allow(null),
     cost_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -172,7 +170,6 @@ export const createProductSchema = Joi.object({
 
     // Pricing
     price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -180,7 +177,6 @@ export const createProductSchema = Joi.object({
         .required()
         .label('Price'), // selling price
     compare_at_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -188,7 +184,6 @@ export const createProductSchema = Joi.object({
         .optional()
         .label('Compare At Price'), // original price before discount
     cost_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -196,7 +191,6 @@ export const createProductSchema = Joi.object({
         .optional()
         .label('Cost Price'), // vendor paid
     discount: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -206,7 +200,15 @@ export const createProductSchema = Joi.object({
 
     // Inventory
     stock: Joi.number().integer().max(MAX_INT).min(0)
-        .when('has_variants', { is: true, then: Joi.optional(), otherwise: Joi.required() })
+        .when('track_inventory', {
+            is: false,
+            then: Joi.optional(),
+            otherwise: Joi.when('has_variants', {
+                is: true,
+                then: Joi.optional(),
+                otherwise: Joi.required(),
+            }),
+        })
         .label('Stock'),
     low_stock_threshold: Joi.number()
         .integer()
@@ -214,7 +216,11 @@ export const createProductSchema = Joi.object({
         .min(0)
         .optional()
         .label('Low Stock Threshold'), // threshold to trigger low stock alert
-    track_inventory: Joi.boolean().default(true).label('Track Inventory'), // whether to track inventory for this product
+    track_inventory: Joi.boolean().when('is_digital', {
+        is: true,
+        then: Joi.boolean().default(false),
+        otherwise: Joi.boolean().default(true),
+    }).label('Track Inventory'), // digital books are unlimited by default
 
     // Categorization
     category_id: Joi.number()
@@ -339,7 +345,6 @@ export const updateProductSchema = Joi.object({
         .label('Short Description'),
 
     price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -348,7 +353,6 @@ export const updateProductSchema = Joi.object({
         .label('Price'),
 
     compare_at_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -358,7 +362,6 @@ export const updateProductSchema = Joi.object({
         .label('Compare At Price'),
 
     cost_price: Joi.number()
-        .strict()
         .precision(2)
         
         .min(0)
@@ -368,9 +371,7 @@ export const updateProductSchema = Joi.object({
         .label('Cost Price'),
 
     discount: Joi.number()
-        .strict()
         .precision(2)
-        
         .min(0)
         .max(100)
         .optional()

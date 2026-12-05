@@ -1,4 +1,4 @@
-import { S3Client, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, DeleteObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import mime from 'mime-types';
 import dotenv from 'dotenv';
@@ -21,7 +21,7 @@ export const getBase64Extension = (base64Data) => {
     }
 };
 
-export const S3upload = async (file, filename) => {
+export const S3upload = async (file, filename, bucket = process.env.S3_BUCKET) => {
     let fileBuffer;
     let contentType = 'application/octet-stream';
 
@@ -33,6 +33,7 @@ export const S3upload = async (file, filename) => {
         if (!filename) {
             throw new Error('Filename is required');
         }
+        if (!bucket) throw new Error('S3 bucket is not configured');
 
         // Handle base64 string (e.g., from data URL)
         if (typeof file === 'string' && file.startsWith('data:')) {
@@ -67,7 +68,7 @@ export const S3upload = async (file, filename) => {
         }
 
         const uploadParams = {
-            Bucket: process.env.S3_BUCKET,
+            Bucket: bucket,
             Key: filename,
             Body: fileBuffer,
             ContentType: contentType,
@@ -81,7 +82,7 @@ export const S3upload = async (file, filename) => {
         await upload.done();
 
         // Construct and return the S3 URL
-        const s3Url = `https://${process.env.S3_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${filename}`;
+        const s3Url = `https://${bucket}.s3.${process.env.AWS_REGION}.amazonaws.com/${filename}`;
         
         console.info('S3 upload completed');
         return { error: false, url: s3Url };
@@ -95,9 +96,9 @@ export const S3upload = async (file, filename) => {
     }
 };
 
-export const S3delete = async (key) => {
+export const S3delete = async (key, bucket = process.env.S3_BUCKET) => {
     const deleteParams = {
-        Bucket: process.env.S3_BUCKET,
+        Bucket: bucket,
         Key: key
     };
 
@@ -111,8 +112,28 @@ export const S3delete = async (key) => {
     }
 }
 
+export const S3getObject = async (key) => {
+    if (typeof key !== 'string' || !key.startsWith('products/digital-books/'))
+        throw new Error('Invalid digital book storage key');
+    return s3Client.send(new GetObjectCommand({
+        Bucket: process.env.S3_BUCKET,
+        Key: key,
+    }));
+};
+
+export const S3uploadDigitalBook = (file, key) => {
+    return S3upload(file, key, process.env.S3_BUCKET);
+};
+
+export const S3deleteDigitalBook = (key) => {
+    return S3delete(key, process.env.S3_BUCKET);
+};
+
 export default { 
     S3upload,
     S3delete,
+    S3getObject,
+    S3uploadDigitalBook,
+    S3deleteDigitalBook,
     getBase64Extension,
 };

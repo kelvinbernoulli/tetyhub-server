@@ -63,12 +63,16 @@ export class Childcategory {
         }
     }
 
-    static async fetch({ limit = 10, offset = 0 } = {}) {
+    static async fetch({ limit = 10, offset = 0, subcategory_id = null } = {}) {
         const result = await pool.query(`
-            SELECT * FROM childcategories
-            ORDER BY created_at DESC
-            LIMIT $1 OFFSET $2`,
-            [limit, offset]
+            SELECT cc.* FROM childcategories cc
+            JOIN subcategories sc ON sc.id = cc.subcategory_id
+            JOIN categories c ON c.id = sc.category_id
+            WHERE cc.status = true AND sc.status = true AND c.status = true
+              AND ($1::int IS NULL OR cc.subcategory_id = $1)
+            ORDER BY cc.created_at DESC
+            LIMIT $2 OFFSET $3`,
+            [subcategory_id, limit, offset]
         );
         return result;
     }

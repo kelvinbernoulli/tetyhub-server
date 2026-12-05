@@ -54,12 +54,15 @@ export class Subcategory {
         return rows[0] ?? null; 
     }
 
-    static async fetch({limit = 10, offset = 0}) {
+    static async fetch({limit = 10, offset = 0, category_id = null}) {
         const { rows } = await pool.query(`
-            SELECT * FROM subcategories
-            ORDER BY created_at DESC
-            LIMIT $1 OFFSET $2`,
-            [limit, offset]
+            SELECT sc.* FROM subcategories sc
+            JOIN categories c ON c.id = sc.category_id
+            WHERE sc.status = true AND c.status = true
+              AND ($1::int IS NULL OR sc.category_id = $1)
+            ORDER BY sc.created_at DESC
+            LIMIT $2 OFFSET $3`,
+            [category_id, limit, offset]
         );
         return rows ?? null;
     }

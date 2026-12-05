@@ -114,7 +114,12 @@ export const fetchChildcategories = async (req, res) => {
 
         const { limit, offset } = pagination;
 
-        const result = await Childcategory.fetch({ limit, offset });
+        const subcategoryId = req.query?.subcategory_id == null
+            ? null
+            : Number(req.query.subcategory_id);
+        if (subcategoryId !== null && (!Number.isSafeInteger(subcategoryId) || subcategoryId < 1))
+            return respondWithError(res, 400, 'Invalid subcategory_id', ERROR_CODES.VALIDATION_ERROR);
+        const result = await Childcategory.fetch({ limit, offset, subcategory_id: subcategoryId });
         if (result.rowCount === 0) {
             return respondWithError(res, 404, 'No child category found', ERROR_CODES.RESOURCE_NOT_FOUND);
         }

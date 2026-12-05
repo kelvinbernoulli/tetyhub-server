@@ -56,7 +56,7 @@ async function purchase(client, kind, id, userId) {
               )
             : await client.query(
                   `SELECT b.id FROM service_bookings b WHERE b.service_id = $1 AND b.user_id = $2
-             AND b.payment_status = 'paid' AND b.booking_status = 'completed'
+             AND b.booking_status = 'completed'
              ORDER BY b.id DESC LIMIT 1 FOR SHARE OF b`,
                   [id, userId]
               );
@@ -64,7 +64,7 @@ async function purchase(client, kind, id, userId) {
         throw reviewError(
             kind === 'product'
                 ? 'You can review a product after a paid order is delivered'
-                : 'You can review a service after a paid booking is completed',
+                : 'You can review a service after a booking is completed',
             403
         );
     return {

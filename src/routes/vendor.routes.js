@@ -47,6 +47,17 @@ router.post("/product/create", canCreate('products'), ProductController.createPr
 router.get("/products", canRead('products'), pagination, ProductController.fetchVendorProducts);
 router.get("/product/:id", canRead('products'), ProductController.fetchVendorProductById);
 router.patch("/product/update/:id", canUpdate('products'), ProductController.updateProduct);
+router.put(
+    "/product/:id/digital-file",
+    canUpdate('products'),
+    ProductController.digitalBookUploadMiddleware,
+    ProductController.uploadDigitalBookFile
+);
+router.delete(
+    "/product/:id/digital-file",
+    canUpdate('products'),
+    ProductController.removeDigitalBookFile
+);
 
 //services
 router.delete("/service/delete/:id", canDelete('services'), ServicesController.deleteService);
@@ -56,8 +67,10 @@ router.get("/service/:id", canRead('services'), ServicesController.viewService);
 router.patch("/service/update/:id", canUpdate('services'), ServicesController.updateService);
 
 //bookings (service permissions govern service fulfillment)
-router.get('/bookings', canRead('services'), BookingController.vendorList);
+router.get('/bookings', canRead('services'), pagination, BookingController.vendorList);
 router.get('/bookings/:bookingId', canRead('services'), BookingController.vendorView);
+router.post('/bookings/:bookingId/offer-response', canUpdate('services'), BookingController.vendorOfferResponse);
+router.patch('/bookings/:bookingId/reschedule', canUpdate('services'), BookingController.vendorProposeReschedule);
 router.patch('/bookings/:bookingId/status', canUpdate('services'), BookingController.vendorStatus);
 router.patch('/bookings/:bookingId/cancel', canUpdate('services'), BookingController.vendorCancel);
 

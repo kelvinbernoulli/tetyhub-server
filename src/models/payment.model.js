@@ -1,6 +1,5 @@
 ﻿import { notifyOrder, notifyPaymentFailure, notifyReturn } from '#services/notifications.js';
 import { recordOrderEarnings } from '#services/vendor-ledger.service.js';
-import BookingPayment from '#models/booking-payment.model.js';
 import { randomUUID } from 'node:crypto';
 import pool from '#services/pg_pool.js';
 import * as gatewayApi from '#utils/payment.js';
@@ -160,7 +159,11 @@ export class Payment {
         if (!reference)
             throw new CheckoutError('Missing payment reference', 400);
         if (typeof reference === 'string' && reference.startsWith('booking-'))
-            return BookingPayment.settle(gateway, data, eventId);
+            return {
+                reference,
+                status: 'ignored',
+                reason: 'service_booking_payments_disabled',
+            };
         return transaction(pool, async (client) => {
             // All order mutations lock the order first, including expiry and cancellation.
             const lookup = await client.query(

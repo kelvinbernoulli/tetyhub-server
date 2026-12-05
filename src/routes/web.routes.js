@@ -244,7 +244,7 @@ router.get('/bookings', authenticated, isCustomer, BookingController.list);
 router.get('/bookings/:bookingId', authenticated, isCustomer, BookingController.view);
 router.patch('/bookings/:bookingId/cancel', authenticated, isCustomer, requireCsrfProtection, BookingController.cancel);
 router.patch('/bookings/:bookingId/reschedule', authenticated, isCustomer, requireCsrfProtection, BookingController.respondToReschedule);
-router.post('/bookings/:bookingId/payment', authenticated, isCustomer, requireCsrfProtection, paymentLimit, BookingController.pay);
+router.post('/bookings/:bookingId/offer-response', authenticated, isCustomer, requireCsrfProtection, BookingController.customerOfferResponse);
 
 //orders
 router.post(
@@ -361,6 +361,20 @@ router.get(
     isCustomer,
     paymentLimit,
     PaymentController.verifyPayment
+);
+
+// Purchased digital books
+router.get(
+    '/my/digital-products',
+    authenticated,
+    isCustomer,
+    ProductController.listMyDigitalProducts
+);
+router.get(
+    '/products/:productId/download',
+    authenticated,
+    isCustomer,
+    ProductController.downloadPurchasedDigitalProduct
 );
 
 // transaction history
