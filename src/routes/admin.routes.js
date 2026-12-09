@@ -12,6 +12,7 @@ import * as SubcategoriesController from '#controllers/subcategories.controller.
 import * as ChildcategoriesController from '#controllers/childcategories.controller.js'
 import * as PayoutController from '#controllers/payout.controller.js';
 import * as ShipbubbleLabelController from '#controllers/shipbubble-label.controller.js';
+import * as BookReviewController from '#controllers/book-review.controller.js';
 import pagination from "#middlewares/pagination.middleware.js";
 import { Router } from "express";
 import { authenticated, canCreate, canDelete, canRead, canUpdate, isAllAdmin, isSuperAdmin, requireCsrfProtection, requireRecentAuthentication } from "#middlewares/auth.middleware.js";
@@ -101,5 +102,11 @@ router.post('/shipbubble/quotes/:quoteId/retry', isSuperAdmin, requireRecentAuth
 //returns
 router.get("/returns", canRead('returns'), pagination, ReturnController.getAllReturns);
 router.patch("/returns/:returnId", canUpdate('returns'), ReturnController.adminUpdateReturn);
+
+//digital books
+router.get('/books/review-queue', canRead('books'), pagination, BookReviewController.queue);
+router.get('/books/:bookId/review', canRead('books'), BookReviewController.view);
+router.get('/books/:bookId/file', canRead('books'), BookReviewController.previewFile);
+router.patch('/books/:bookId/review', canUpdate('books'), requireRecentAuthentication(), BookReviewController.decide);
 
 export default router;

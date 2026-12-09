@@ -32,7 +32,8 @@ export async function quote(client, userId, data = {}, lock = false) {
         `SELECT ci.id AS cart_item_id, ci.id, ci.product_id, ci.variant_id, ci.quantity,
         p.vendor_id, p.name AS product_name, p.thumbnail, p.status, p.deleted_at, p.has_variants,
         p.track_inventory, p.free_shipping, p.is_digital, p.weight, p.length, p.width, p.height,
-        p.shipbubble_category_id,
+        p.shipbubble_category_id, p.book_review_status,
+        EXISTS (SELECT 1 FROM product_digital_files df WHERE df.product_id = p.id) AS digital_file_available,
         pv.weight AS variant_weight, pv.dimensions AS variant_dimensions,
         pv.length AS variant_length, pv.width AS variant_width, pv.height AS variant_height,
         p.currency_id, c.code AS currency, c.status AS currency_active,
@@ -68,6 +69,12 @@ export async function quote(client, userId, data = {}, lock = false) {
                 variant_product_id: rows[0]?.product_id,
             });
         }
+        if (
+            item.is_digital &&
+            (item.book_review_status !== 'approved' ||
+                !item.digital_file_available)
+        )
+            throw new CheckoutError('One or more products are unavailable', 404);
         if (
             !item.currency_active ||
             item.status !== 'active' ||

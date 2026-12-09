@@ -42,6 +42,36 @@ removed or replaced; vendors can archive the listing to stop future sales.
 Both vendor routes use the existing vendor authentication, permission, and
 CSRF middleware.
 
+## Platform review
+
+Every digital book starts in `pending` review. Uploading or replacing its PDF
+submits it to the platform book reviewers; changing its customer-facing book
+details also sends an approved book back for review. Public listings, product
+detail, wishlist, cart, and checkout only expose books that have an approved
+review, an active listing, and an attached PDF. A vendor can see their own
+review state and any rejection note through the vendor product endpoints.
+New books remain drafts after approval; the vendor can activate them through
+the existing product update endpoint. Rejected books return to draft and must
+be edited or have their PDF replaced to submit them again.
+
+Platform admins assigned the `books` permission can use:
+
+- `GET /v1/api/admin/books/review-queue?offset=0&limit=20`
+- `GET /v1/api/admin/books/{product_id}/review`
+- `GET /v1/api/admin/books/{product_id}/file` to preview the private PDF
+- `PATCH /v1/api/admin/books/{product_id}/review` with
+  `{ "decision": "approved" }` or
+  `{ "decision": "rejected", "review_note": "Explain what needs to change." }`
+
+The new migration creates the platform-scoped `books` permission resource and
+moves existing digital products into pending review. A super admin can grant
+the designated reviewer `can_read` and `can_update` on this resource using the
+existing admin permission controls. Reviewers receive an email when a book is
+submitted or resubmitted, and the vendor receives an email when it is approved
+or rejected. Emails contain status and book details only; the PDF is previewed
+through the authenticated admin endpoint and is never attached to email. Email
+delivery uses the existing `MAILER_*` SMTP and `EMAIL_USER` configuration.
+
 ## Customer downloads
 
 - `GET /v1/api/my/digital-products` lists books the customer bought.

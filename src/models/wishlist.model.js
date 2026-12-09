@@ -1,12 +1,14 @@
 import Cart from '#models/cart.model.js';
 import { productAvailableSql } from '#utils/product-stock.js';
+import { publicBookEligibilitySql } from '#utils/digital-books.js';
 import pool from '#services/pg_pool.js';
 
 export class Wishlist {
     static async addToWishlist(userId, productId) {
         const { rows: products } = await pool.query(
             `SELECT id FROM products
-             WHERE id = $1 AND status = 'active' AND deleted_at IS NULL`,
+             WHERE id = $1 AND status = 'active' AND deleted_at IS NULL
+               AND ${publicBookEligibilitySql('products')}`,
             [productId]
         );
         if (!products.length) {
@@ -41,17 +43,19 @@ export class Wishlist {
                     p.compare_at_price,
                     p.discount,
                     p.status,
-                    (p.status = 'active' AND p.deleted_at IS NULL AND ${productAvailableSql}) AS in_stock,
+                    (p.status = 'active' AND p.deleted_at IS NULL AND ${publicBookEligibilitySql('p')} AND ${productAvailableSql}) AS in_stock,
                     wi.created_at AS added_at
                  FROM wishlist_items wi
                  JOIN products p ON p.id = wi.product_id
-                 WHERE wi.user_id = $1
+                 WHERE wi.user_id = $1 AND ${publicBookEligibilitySql('p')}
                  ORDER BY wi.created_at DESC, wi.id DESC
                  LIMIT $2 OFFSET $3`,
                 [userId, limit, offset]
             ),
             pool.query(
-                'SELECT COUNT(*)::integer AS total FROM wishlist_items WHERE user_id = $1',
+                `SELECT COUNT(*)::integer AS total FROM wishlist_items wi
+                 JOIN products p ON p.id = wi.product_id
+                 WHERE wi.user_id = $1 AND ${publicBookEligibilitySql('p')}`,
                 [userId]
             ),
         ]);
@@ -83,7 +87,8 @@ export class Wishlist {
              FROM wishlist_items wi
              JOIN products p ON p.id = wi.product_id
              WHERE wi.id = $1 AND wi.user_id = $2
-               AND p.status = 'active' AND p.deleted_at IS NULL`,
+               AND p.status = 'active' AND p.deleted_at IS NULL
+               AND ${publicBookEligibilitySql('p')}`,
             [wishlistItemId, userId]
         );
         if (!rows.length) {

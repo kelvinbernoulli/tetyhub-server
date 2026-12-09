@@ -30,7 +30,7 @@ export const availabilitySchema = Joi.object({
 export const bookingListSchema = Joi.object({
     status: Joi.string().valid(
         'pending',
-        'negotiating',
+    'negotiating',
         'accepted',
         'confirmed',
         'active',
@@ -46,14 +46,24 @@ export const bookingListSchema = Joi.object({
 export const cancelBookingSchema = Joi.object({
     reason: Joi.string().trim().min(1).max(1000).required(),
 }).required();
+
 export const bookingStatusSchema = Joi.object({
     status: Joi.string().valid('active', 'completed').required(),
 }).required();
+
+export const bookingDecisionSchema = Joi.object({
+    decision: Joi.string().valid('accept', 'decline').required(),
+    reason: Joi.alternatives().conditional('decision', {
+        is: 'decline',
+        then: Joi.string().trim().min(1).max(1000).required(),
+        otherwise: Joi.forbidden(),
+    }),
+}).required().options({ allowUnknown: false, stripUnknown: false });
+
 export const bookingRescheduleProposalSchema = Joi.object({
     scheduled_for: scheduled,
-})
-    .required()
-    .options({ allowUnknown: false, stripUnknown: false });
+}).required().options({ allowUnknown: false, stripUnknown: false });
+
 export const bookingRescheduleResponseSchema = Joi.object({
     accept: Joi.boolean().required(),
 })

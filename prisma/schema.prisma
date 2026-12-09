@@ -95,6 +95,7 @@ model users {
   permission_grants_created admin_permissions[]      @relation("PermissionGrantedBy")
   admin_audit_logs          admin_audit_logs[]       @relation("AdminAuditActor")
   payout_batches_created    payout_batches[]         @relation("PayoutBatchCreator")
+  reviewed_books           products[]                @relation("BookReviewer")
 
   @@index([country_id])
 }
@@ -356,6 +357,10 @@ model products {
   status              String    @default("draft") // draft, active, archived
   is_featured         Boolean   @default(false)
   is_digital          Boolean   @default(false)
+  book_review_status  String    @default("not_required")
+  book_reviewed_by_user_id Int?
+  book_reviewed_at    DateTime? @db.Timestamptz(3)
+  book_review_note    String?
   meta_title          String?
   meta_description    String?
   currency_id         Int
@@ -378,6 +383,7 @@ model products {
   reviews        reviews[]
   wishlist_items wishlist_items[]
   digital_file   product_digital_files?
+  book_reviewer  users?               @relation("BookReviewer", fields: [book_reviewed_by_user_id], references: [id], onDelete: SetNull)
   coupons        coupons[]
 
   @@index([currency_id])

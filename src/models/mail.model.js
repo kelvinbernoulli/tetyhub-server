@@ -177,3 +177,52 @@ export const sendSubscriptionRenewalEmail = async (user, subscription) => {
         return false;
     }
 };
+
+const sendBookReviewEmail = async (recipients, subject, text) => {
+    const validRecipients = (recipients ?? []).filter((recipient) => recipient?.email);
+    if (!validRecipients.length) return true;
+
+    const results = await Promise.allSettled(validRecipients.map((recipient) =>
+        transporter.sendMail({
+            from: process.env.EMAIL_USER,
+            to: recipient.email,
+            subject,
+            text,
+        })
+    ));
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (failures.length) {
+        console.error('Book review email delivery failed', {
+            failed: failures.length,
+            total: validRecipients.length,
+            errorCode: failures[0].reason?.code ?? null,
+        });
+    }
+    return failures.length === 0;
+};
+
+export const sendBookReviewSubmissionEmail = async (recipients, book) =>
+    sendBookReviewEmail(
+        recipients,
+        'A digital book is awaiting review',
+        `A digital book has been submitted for review.\n\nBook: ${book.name}\nBook ID: ${book.id}\n\nSign in to the TetyHub admin dashboard and open the Books review queue. The PDF is available there for preview.`
+    );
+
+export const sendBookReviewDecisionEmail = async (recipients, book) => {
+    const approved = book.book_review_status === 'approved';
+    const details = [
+        `Hello${book.firstname ? ` ${book.firstname}` : ''},`,
+        '',
+        `Your digital book "${book.name}" was ${approved ? 'approved' : 'not approved'}.`,
+        approved
+            ? 'You can activate the book from your vendor product dashboard.'
+            : `Reviewer feedback: ${book.book_review_note}`,
+        '',
+        'Sign in to your TetyHub vendor dashboard to view the book.',
+    ];
+    return sendBookReviewEmail(
+        recipients,
+        approved ? 'Your digital book was approved' : 'Your digital book needs changes',
+        details.join('\n')
+    );
+};

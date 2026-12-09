@@ -8,6 +8,13 @@ import slugify from 'slugify';
 import { productObjectKey } from '#utils/product-media.js';
 import { productStockSql, productAvailableSql } from '#utils/product-stock.js';
 import { parseStoredDimensions } from '#utils/shipping-package.js';
+import { publicBookEligibilitySql } from '#utils/digital-books.js';
+import Notification from '#models/notification.model.js';
+import { platformRecipients, vendorRecipients } from '#services/notifications.js';
+import {
+    sendBookReviewDecisionEmail,
+    sendBookReviewSubmissionEmail,
+} from '#models/mail.model.js';
 const PRODUCT_FIELDS = [
     'category_id',
     'subcategory_id',
@@ -170,6 +177,57 @@ async function cleanup(files) {
         } catch (error) {
             console.error('Product file cleanup failed:', error.message);
         }
+    }
+}
+async function notifyBookReviewSubmitted(client, productId) {
+    const recipients = await platformRecipients(client, 'books');
+    await Notification.createMany(
+        recipients,
+        'product_moderation',
+        'Book awaiting review',
+        'A digital book is ready for platform review.',
+        { product_id: productId },
+        client
+    );
+}
+async function getEmailRecipients(userIds) {
+    if (!userIds.length) return [];
+    const { rows } = await pool.query(
+        `SELECT email, firstname FROM users
+         WHERE id = ANY($1::integer[]) AND status::text = 'active'
+           AND email IS NOT NULL AND email <> ''`,
+        [userIds]
+    );
+    return rows;
+}
+async function emailBookReviewSubmitted(productId) {
+    try {
+        const { rows } = await pool.query(
+            `SELECT id, name FROM products
+             WHERE id = $1 AND is_digital = true AND deleted_at IS NULL
+               AND book_review_status = 'pending'
+               AND EXISTS (
+                   SELECT 1 FROM product_digital_files df WHERE df.product_id = products.id
+               )`,
+            [productId]
+        );
+        if (!rows.length) return;
+        const recipients = await getEmailRecipients(
+            await platformRecipients(pool, 'books')
+        );
+        await sendBookReviewSubmissionEmail(recipients, rows[0]);
+    } catch (error) {
+        console.error('Book review submission email could not be sent:', error.message);
+    }
+}
+async function emailBookReviewDecision(book) {
+    try {
+        const recipients = await getEmailRecipients(
+            await vendorRecipients(pool, [book.vendor_id], 'products')
+        );
+        await sendBookReviewDecisionEmail(recipients, book);
+    } catch (error) {
+        console.error('Book review decision email could not be sent:', error.message);
     }
 }
 async function upload(data, folder, state) {
@@ -434,6 +492,7 @@ export class Product {
             const fields = {
                 vendor_id: vendorId,
                 ...pick(data, PRODUCT_FIELDS),
+                book_review_status: data.is_digital ? 'pending' : 'not_required',
                 slug:
                     slugify(data.name, { lower: true, strict: true }) +
                     '-' +
@@ -459,7 +518,8 @@ export class Product {
     }
     static async update(productId, vendorId, data) {
         requireVendor(vendorId);
-        return transaction(async (client, state) => {
+        let notifyReviewersByEmail = false;
+        const updatedProduct = await transaction(async (client, state) => {
             const { rows } = await client.query(
                 'SELECT * FROM products WHERE id = $1 AND vendor_id = $2 AND deleted_at IS NULL FOR UPDATE',
                 [productId, vendorId]
@@ -477,6 +537,27 @@ export class Product {
             checkPrices({ ...existing, ...data });
             await validateRelations(client, { ...existing, ...data });
             const fields = pick(data, PRODUCT_FIELDS);
+            const isDigitalBook = data.is_digital ?? existing.is_digital;
+            const bookContentChanged = isDigitalBook && (
+                !existing.is_digital ||
+                [
+                    'name', 'description', 'short_description', 'brand', 'tags',
+                    'category_id', 'subcategory_id', 'childcategory_id',
+                    'thumbnail', 'images', 'attributes', 'meta_title',
+                    'meta_description',
+                ].some((key) => data[key] !== undefined)
+            );
+            if (bookContentChanged) {
+                fields.book_review_status = 'pending';
+                fields.book_reviewed_by_user_id = null;
+                fields.book_reviewed_at = null;
+                fields.book_review_note = null;
+            } else if (existing.is_digital && data.is_digital === false) {
+                fields.book_review_status = 'not_required';
+                fields.book_reviewed_by_user_id = null;
+                fields.book_reviewed_at = null;
+                fields.book_review_note = null;
+            }
             const nextHasVariants =
                 data.has_variants === false
                     ? false
@@ -512,6 +593,11 @@ export class Product {
             if (hasVariants !== undefined) fields.has_variants = hasVariants;
             const nextProduct = { ...existing, ...fields };
             if (
+                nextProduct.is_digital && data.status === 'active' &&
+                nextProduct.book_review_status !== 'approved'
+            )
+                throw productError('A book must be approved before it can be activated', 409);
+            if (
                 nextProduct.status === 'active' && nextProduct.is_digital &&
                 (data.status === 'active' || data.is_digital === true)
             ) {
@@ -535,12 +621,24 @@ export class Product {
             }
             if (Object.keys(fields).length)
                 await updateRow(client, 'products', productId, fields);
+            if (bookContentChanged) {
+                const { rows: files } = await client.query(
+                    'SELECT 1 FROM product_digital_files WHERE product_id = $1',
+                    [productId]
+                );
+                if (files.length) {
+                    await notifyBookReviewSubmitted(client, productId);
+                    notifyReviewersByEmail = true;
+                }
+            }
             return Product.findByKey(
                 [{ key: 'id', value: productId }],
                 vendorId,
                 client
             );
         });
+        if (notifyReviewersByEmail) await emailBookReviewSubmitted(productId);
+        return updatedProduct;
     }
     static async delete(productId, vendorId) {
         requireVendor(vendorId);
@@ -617,6 +715,14 @@ export class Product {
                         uploaded_at = NOW()`,
                     [productId, key, safeName, file.length]
                 );
+                await client.query(
+                    `UPDATE products SET book_review_status = 'pending',
+                        book_reviewed_by_user_id = NULL, book_reviewed_at = NULL,
+                        book_review_note = NULL, updated_at = NOW()
+                     WHERE id = $1`,
+                    [productId]
+                );
+                await notifyBookReviewSubmitted(client, productId);
                 await client.query('COMMIT');
             } catch (error) {
                 await client.query('ROLLBACK').catch(() => {});
@@ -629,6 +735,7 @@ export class Product {
             throw error;
         }
         if (previousKey) await Product.digitalStorage.delete(previousKey);
+        await emailBookReviewSubmitted(productId);
         return { product_id: productId, file_name: safeName, file_size_bytes: file.length };
     }
     static async removeDigitalFile(productId, vendorId) {
@@ -660,8 +767,11 @@ export class Product {
             file = rows[0];
             if (file)
                 await client.query(
-                    `UPDATE products SET status = 'draft', updated_at = NOW()
-                     WHERE id = $1 AND status = 'active'`,
+                    `UPDATE products SET status = CASE WHEN status = 'active' THEN 'draft' ELSE status END,
+                     book_review_status = 'pending',
+                     book_reviewed_by_user_id = NULL, book_reviewed_at = NULL,
+                     book_review_note = NULL, updated_at = NOW()
+                     WHERE id = $1`,
                     [productId]
                 );
             await client.query('COMMIT');
@@ -716,6 +826,119 @@ export class Product {
         const file = await S3getObject(rows[0].s3_object_key);
         return { ...rows[0], body: file.Body };
     }
+    static async listBooksForReview({ limit = 20, offset = 0 } = {}) {
+        const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+        const safeOffset = Math.max(Number(offset) || 0, 0);
+        const where = `p.is_digital = true AND p.book_review_status = 'pending'
+            AND p.deleted_at IS NULL AND EXISTS (
+                SELECT 1 FROM product_digital_files df WHERE df.product_id = p.id
+            )`;
+        const [countResult, itemsResult] = await Promise.all([
+            pool.query(`SELECT COUNT(*)::int AS total FROM products p WHERE ${where}`),
+            pool.query(
+                `SELECT ${selection(true)}, u.firstname AS vendor_firstname,
+                    u.lastname AS vendor_lastname, u.email AS vendor_email
+                 FROM products p ${joins}
+                 JOIN vendors v ON v.id = p.vendor_id
+                 JOIN users u ON u.id = v.user_id
+                 WHERE ${where}
+                 ORDER BY p.updated_at ASC, p.id ASC
+                 LIMIT $1 OFFSET $2`,
+                [safeLimit, safeOffset]
+            ),
+        ]);
+        const total = countResult.rows[0].total;
+        return {
+            items: itemsResult.rows,
+            pagination: {
+                total,
+                limit: safeLimit,
+                offset: safeOffset,
+                has_more: safeOffset + safeLimit < total,
+            },
+        };
+    }
+    static async getBookForReview(productId) {
+        const { rows } = await pool.query(
+            `SELECT ${selection(true)}, u.firstname AS vendor_firstname,
+                u.lastname AS vendor_lastname, u.email AS vendor_email
+             FROM products p ${joins}
+             JOIN vendors v ON v.id = p.vendor_id
+             JOIN users u ON u.id = v.user_id
+             WHERE p.id = $1 AND p.is_digital = true AND p.deleted_at IS NULL
+               AND p.book_review_status = 'pending'
+               AND EXISTS (
+                   SELECT 1 FROM product_digital_files df WHERE df.product_id = p.id
+               )`,
+            [productId]
+        );
+        return rows[0] ?? null;
+    }
+    static async getBookFileForReview(productId) {
+        const { rows } = await pool.query(
+            `SELECT df.s3_object_key, df.file_name, df.file_size_bytes
+             FROM products p JOIN product_digital_files df ON df.product_id = p.id
+             WHERE p.id = $1 AND p.is_digital = true AND p.deleted_at IS NULL
+               AND p.book_review_status = 'pending'`,
+            [productId]
+        );
+        if (!rows.length) throw productError('Pending book file not found', 404);
+        const file = await S3getObject(rows[0].s3_object_key);
+        return { ...rows[0], body: file.Body };
+    }
+    static async moderateBookReview(productId, actorUserId, { decision, review_note }) {
+        const updatedBook = await transaction(async (client) => {
+            const { rows } = await client.query(
+                `SELECT p.id, p.vendor_id, p.book_review_status,
+                    EXISTS (SELECT 1 FROM product_digital_files df WHERE df.product_id = p.id) AS has_file
+                 FROM products p
+                 WHERE p.id = $1 AND p.is_digital = true AND p.deleted_at IS NULL
+                 FOR UPDATE`,
+                [productId]
+            );
+            const book = rows[0];
+            if (!book) throw productError('Digital book not found', 404);
+            if (book.book_review_status !== 'pending')
+                throw productError('Only pending books can be reviewed', 409);
+            if (!book.has_file)
+                throw productError('Upload a PDF before reviewing this book', 409);
+
+            const note = decision === 'rejected' ? String(review_note ?? '').trim() : null;
+            const { rows: updatedRows } = await client.query(
+                `UPDATE products SET book_review_status = $1,
+                    book_reviewed_by_user_id = $2, book_reviewed_at = NOW(),
+                    book_review_note = $3,
+                    status = CASE WHEN $1 = 'rejected' THEN 'draft' ELSE status END,
+                    updated_at = NOW()
+                 WHERE id = $4 RETURNING id, vendor_id, name, book_review_status,
+                    book_reviewed_by_user_id, book_reviewed_at, book_review_note, status`,
+                [decision, actorUserId, note, productId]
+            );
+            const updated = updatedRows[0];
+            const recipients = await vendorRecipients(
+                client,
+                [updated.vendor_id],
+                'products'
+            );
+            await Notification.createMany(
+                recipients,
+                'product_moderation',
+                decision === 'approved' ? 'Book approved' : 'Book needs changes',
+                decision === 'approved'
+                    ? `Your book "${updated.name}" has been approved.`
+                    : `Your book "${updated.name}" was not approved. Review the feedback and resubmit it.`,
+                {
+                    product_id: updated.id,
+                    review_status: decision,
+                    review_note: note,
+                },
+                client
+            );
+            return updated;
+        });
+        await emailBookReviewDecision(updatedBook);
+        return updatedBook;
+    }
     static async findByKey(conditions, vendorId, client = pool) {
         requireVendor(vendorId);
         if (!Array.isArray(conditions) || !conditions.length)
@@ -751,7 +974,8 @@ export class Product {
                 selection() +
                 ' FROM products p ' +
                 joins +
-                " WHERE p.id = $1 AND p.status = 'active' AND p.deleted_at IS NULL LIMIT 1",
+                ` WHERE p.id = $1 AND p.status = 'active' AND p.deleted_at IS NULL
+                  AND ${publicBookEligibilitySql('p')} LIMIT 1`,
             [id]
         );
         return rows[0] ?? null;
@@ -769,6 +993,7 @@ export class Product {
         if (vendorId !== null) bind('p.vendor_id = ?', vendorId);
         else {
             where.push("p.status = 'active'");
+            where.push(publicBookEligibilitySql('p'));
             if (filters.vendor_id !== undefined)
                 bind('p.vendor_id = ?', filters.vendor_id);
         }
@@ -903,7 +1128,7 @@ export class Product {
             COALESCE(array_agg(DISTINCT tag) FILTER (WHERE tag IS NOT NULL),'{}'::text[]) AS tags,
             COALESCE(jsonb_agg(DISTINCT jsonb_build_object('id',c.id,'name',c.name)) FILTER (WHERE c.id IS NOT NULL),'[]'::jsonb) AS categories
             FROM products p LEFT JOIN categories c ON c.id=p.category_id LEFT JOIN LATERAL unnest(p.tags) tag ON true
-            WHERE p.status='active' AND p.deleted_at IS NULL ` +
+            WHERE p.status='active' AND p.deleted_at IS NULL AND ${publicBookEligibilitySql('p')} ` +
                 (vendorId !== null ? 'AND p.vendor_id = $1' : ''),
             vendorId !== null ? [vendorId] : []
         );

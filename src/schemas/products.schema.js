@@ -565,8 +565,27 @@ export const productSearchSchema = Joi.object({
     })
     .prefs({ abortEarly: false });
 
+export const bookReviewDecisionSchema = Joi.object({
+    decision: Joi.string().valid('approved', 'rejected').required(),
+    review_note: Joi.string()
+        .trim()
+        .min(3)
+        .max(1000)
+        .when('decision', {
+            is: 'rejected',
+            then: Joi.required().messages({
+                'any.required': 'A review note is required when rejecting a book',
+            }),
+            otherwise: Joi.optional(),
+        }),
+})
+    .unknown(false)
+    .required()
+    .prefs({ abortEarly: false });
+
 export default {
     createProductSchema,
     updateProductSchema,
     productSearchSchema,
+    bookReviewDecisionSchema,
 };

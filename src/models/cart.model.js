@@ -1,6 +1,7 @@
 import pool from '#services/pg_pool.js';
 import { quote, processCheckout } from '#services/checkout.service.js';
 import { CheckoutError } from '#utils/checkout.js';
+import { publicBookEligibilitySql } from '#utils/digital-books.js';
 
 export class Cart {
     static async addToCart(
@@ -21,6 +22,7 @@ export class Cart {
                         SELECT * FROM products
                         WHERE id = $1
                         AND status = 'active' AND deleted_at IS NULL
+                        AND ${publicBookEligibilitySql('products')}
                         LIMIT 1
                         FOR UPDATE
                     `,
@@ -186,6 +188,7 @@ export class Cart {
                 WHERE id = $1
                 AND status = 'active'
                 AND deleted_at IS NULL
+                AND ${publicBookEligibilitySql('products')}
                 `,
                 [product_id]
             );
@@ -319,7 +322,7 @@ export class Cart {
                 `SELECT
                     c.id AS cart_id,
                     c.user_id,
-                    json_agg(jsonb_build_object(
+                    COALESCE(json_agg(jsonb_build_object(
                         'id', ci.id,
                         'product_id', ci.product_id,
                         'vendor_id', p.vendor_id,
@@ -329,12 +332,13 @@ export class Cart {
                         'quantity', ci.quantity,
                         'price', ci.price,
                         'subtotal', ci.quantity * ci.price
-                    ) ORDER BY ci.created_at DESC) AS items,
-                    SUM(ci.quantity * ci.price) AS total,
-                    COUNT(ci.id) AS item_count
+                    ) ORDER BY ci.created_at DESC) FILTER (WHERE ci.id IS NOT NULL AND p.id IS NOT NULL), '[]'::json) AS items,
+                    COALESCE(SUM(ci.quantity * ci.price) FILTER (WHERE p.id IS NOT NULL), 0) AS total,
+                    COUNT(ci.id) FILTER (WHERE p.id IS NOT NULL) AS item_count
                 FROM carts c
                 LEFT JOIN cart_items ci ON ci.cart_id = c.id
                 LEFT JOIN products p ON p.id = ci.product_id
+                    AND ${publicBookEligibilitySql('p')}
                 WHERE c.user_id = $1
                 GROUP BY c.id`,
                 [userId]
@@ -370,6 +374,7 @@ export class Cart {
                 FROM carts c
                 JOIN cart_items ci ON ci.cart_id = c.id
                 JOIN products p ON p.id = ci.product_id
+                    AND ${publicBookEligibilitySql('p')}
                 WHERE c.user_id = $1
                 GROUP BY c.id
                 LIMIT $3 OFFSET $2`,

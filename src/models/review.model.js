@@ -5,6 +5,7 @@ import {
     vendorRecipients,
 } from '#services/notifications.js';
 import { transaction } from '#utils/checkout.js';
+import { publicBookEligibilitySql } from '#utils/digital-books.js';
 
 const reviewError = (message, status = 400) =>
     Object.assign(new Error(message), { status });
@@ -31,10 +32,13 @@ const metadata = (review) => ({
 
 async function findResource(client, kind, id, publicOnly = false) {
     const { table } = resource(kind);
+    const publicFilter = publicOnly
+        ? `AND p.status = 'active' AND v.status = 'active'${kind === 'product' ? ` AND ${publicBookEligibilitySql('p')}` : ''}`
+        : '';
     const { rows } = await client.query(
         `SELECT p.id, p.vendor_id FROM ${table} p JOIN vendors v ON v.id = p.vendor_id
          WHERE p.id = $1 AND p.deleted_at IS NULL
-         ${publicOnly ? "AND p.status = 'active' AND v.status = 'active'" : ''}`,
+         ${publicFilter}`,
         [id]
     );
     if (!rows[0])
